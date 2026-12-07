@@ -124,7 +124,7 @@ describe('getAnomalyWindow', () => {
       getWindow(absolute(end - 14 * DAY_MS, end), '1h', {retentionDays: 30})
     ).toEqual({
       disabledReason:
-        'Select a more recent time range, with 7 days of retained data before it',
+        'Select a more recent time range, required history range falls outside of retention',
       window: null,
     });
   });
