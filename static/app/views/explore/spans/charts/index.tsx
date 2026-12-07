@@ -11,6 +11,7 @@ import {CompactSelect, type SelectOption} from '@sentry/scraps/compactSelect';
 import {getDuration} from '@sentry/scraps/duration';
 import {Container, Flex, type ContainerProps} from '@sentry/scraps/layout';
 import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {Spinner} from '@sentry/scraps/spinner';
 import {Text} from '@sentry/scraps/text';
 import {Tooltip} from '@sentry/scraps/tooltip';
 
@@ -22,13 +23,17 @@ import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
 import {t} from 'sentry/locale';
 import type {ReactEchartsRef} from 'sentry/types/echarts';
 import {defined} from 'sentry/utils/defined';
+import {getAnomalyWindow} from 'sentry/utils/timeSeries/anomalyDetection/getAnomalyWindow';
+import {useAnomalies} from 'sentry/utils/timeSeries/anomalyDetection/useAnomalies';
 import {determineSeriesSampleCountAndIsSampled} from 'sentry/utils/timeSeries/determineSeriesSampleCount';
 import {getTimeSeriesForQuery} from 'sentry/utils/timeSeries/getTimeSeriesForQuery';
 import {useChartInterval} from 'sentry/utils/useChartInterval';
 import {useDismissAlert} from 'sentry/utils/useDismissAlert';
 import {useOrganization} from 'sentry/utils/useOrganization';
+import {AnomalyType} from 'sentry/views/alerts/types';
 import {WidgetSyncContextProvider} from 'sentry/views/dashboards/contexts/widgetSyncContext';
 import {plottablesCanBeVisualized} from 'sentry/views/dashboards/widgets/plottablesCanBeVisualized';
+import {Anomalies} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/anomalies';
 import {TimeSeriesWidgetVisualization} from 'sentry/views/dashboards/widgets/timeSeriesWidget/timeSeriesWidgetVisualization';
 import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
 import {useChartSelection} from 'sentry/views/explore/components/attributeBreakdowns/chartSelectionContext';
@@ -111,6 +116,8 @@ const CHART_TYPE_TO_ICON: Record<ChartType, 'line' | 'area' | 'bar' | 'heatmap'>
 };
 
 const EXPLORE_CHART_GROUP = 'explore-charts_group';
+
+const ANOMALIES_NAME = '__anomalies__';
 
 // Several aggregates over the top groups can share a chart, which can put
 // dozens of series in one tooltip.
@@ -360,20 +367,80 @@ function Chart({
   );
 
   const plottables = useChartInfosPlottables(chartInfos);
+
+  const hasAnomalyDetection =
+    organization.features.includes('explore-anomaly-detection') &&
+    organization.features.includes('anomaly-detection-alerts');
+  const anomalyWindow = getAnomalyWindow({
+    datetime: selection.datetime,
+    groupBys,
+    interval: chartInterval,
+    yAxisCount: visualizes.length,
+  });
+
   const {
     droppedData,
     annotationCounts,
     pinnedAnnotations,
     layerControl,
     onAnnotationClick,
+    showAnomalies,
     showConfidence,
   } = useChartLayers({
+    anomalies: hasAnomalyDetection
+      ? {disabledReason: anomalyWindow.ok ? undefined : anomalyWindow.reason}
+      : undefined,
     dataset,
     interval: chartInterval,
     plottables,
     source: 'explore',
     enabled: !isHeatMap,
   });
+
+  const anomaliesResult = useAnomalies({
+    // Wait for the final result, so a faster, less accurate one isn't sent to Seer
+    chartTimeSeries: chartInfo.timeseriesResult.isFetching
+      ? undefined
+      : chartInfo.series[0],
+    dataset,
+    referrer: `api.explore.${dataset}-timeseries`,
+    request: {
+      yAxis: visualize.yAxis,
+      query,
+      extrapolate,
+      sampling: samplingMode,
+      transformations: organization.features.includes(
+        'explore-interpolation-and-smoothing'
+      )
+        ? [visualize.transformations]
+        : undefined,
+    },
+    window: showAnomalies && anomalyWindow.ok ? anomalyWindow.window : null,
+  });
+
+  const anomalyIntervalMs = anomalyWindow.ok
+    ? anomalyWindow.window.intervalMinutes * 60_000
+    : null;
+  const anomalyDataType = plottables[0]?.dataType;
+  const anomalies = useMemo(() => {
+    if (!showAnomalies || !anomaliesResult.anomalies || !anomalyIntervalMs) {
+      return;
+    }
+    return new Anomalies(
+      anomaliesResult.anomalies.map(anomaly => ({
+        timestamp: anomaly.timestamp * 1000,
+        isAnomaly:
+          anomaly.anomaly.anomaly_type === AnomalyType.HIGH_CONFIDENCE ||
+          anomaly.anomaly.anomaly_type === AnomalyType.LOW_CONFIDENCE,
+        yhatUpper: anomaly.yhat_upper,
+      })),
+      {
+        name: ANOMALIES_NAME,
+        dataType: anomalyDataType ?? 'number',
+        interval: anomalyIntervalMs,
+      }
+    );
+  }, [showAnomalies, anomaliesResult.anomalies, anomalyIntervalMs, anomalyDataType]);
   const hasExtrapolationConfidenceFooter = useHasExtrapolationConfidenceFooter();
 
   const Title = (
@@ -456,6 +523,14 @@ function Chart({
 
   const Actions = visualize.visible ? (
     <Fragment>
+      {showAnomalies && anomaliesResult.isLoading ? (
+        <Flex align="center" gap="xs">
+          <Spinner size={12} relative style={{margin: 0}} />
+          <Text size="xs" variant="muted" wrap="nowrap">
+            {t('Detecting anomalies')}
+          </Text>
+        </Flex>
+      ) : null}
       {layerControl ? <ChartLayersControl {...layerControl} /> : null}
       <Tooltip
         title={
@@ -563,6 +638,7 @@ function Chart({
               chartInfo={chartInfo}
               chartRef={chartRef}
               plottables={plottables}
+              anomalies={anomalies}
               tooltipLimit={MAX_TOOLTIP_SERIES}
               droppedData={droppedData.band}
               isDroppedDataLoading={droppedData.isLoading}

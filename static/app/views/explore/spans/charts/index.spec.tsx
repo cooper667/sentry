@@ -323,6 +323,67 @@ describe('ExploreCharts', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('shows that anomalies are being detected once the Anomalies layer is on', async () => {
+    PageFiltersStore.onInitializeUrlState(
+      PageFiltersFixture({
+        datetime: {period: '7d', start: null, end: null, utc: null},
+        projects: [2],
+      })
+    );
+    // History never arrives, so detection stays in progress
+    MockApiClient.addMockResponse({
+      url: '/organizations/org-slug/events-timeseries/',
+      body: {timeSeries: []},
+      asyncDelay: new Promise(() => {}),
+    });
+    const timeseriesResult = timeseriesResultFixture({
+      data: {
+        'count(span.duration)': [
+          TimeSeriesFixture({
+            yAxis: 'count(span.duration)',
+            values: [{timestamp: 1729796400000, value: 10}],
+          }),
+        ],
+      },
+    });
+
+    render(
+      <SpansQueryParamsProvider>
+        <ChartSelectionProvider>
+          <ExploreCharts
+            extrapolate
+            query=""
+            timeseriesResult={timeseriesResult}
+            visualizes={defaultVisualizes()}
+            setVisualizes={() => {}}
+            rawSpanCounts={{
+              total: {count: 100, isLoading: false},
+              normal: {count: 100, isLoading: false},
+            }}
+          />
+        </ChartSelectionProvider>
+      </SpansQueryParamsProvider>,
+      {
+        organization: OrganizationFixture({
+          features: ['explore-anomaly-detection', 'anomaly-detection-alerts'],
+        }),
+        initialRouterConfig: {
+          location: {
+            pathname: '/organizations/org-slug/explore/traces/',
+            query: {interval: '1h'},
+          },
+        },
+      }
+    );
+
+    expect(screen.queryByText('Detecting anomalies')).not.toBeInTheDocument();
+
+    await userEvent.click(await screen.findByRole('button', {name: 'Chart layers'}));
+    await userEvent.click(screen.getByRole('option', {name: 'Anomalies'}));
+
+    expect(await screen.findByText('Detecting anomalies')).toBeInTheDocument();
+  });
+
   it('renders the high accuracy message when the widget is loading more data', async () => {
     const loadingTimeseriesResult = timeseriesResultFixture({
       isLoading: true,
