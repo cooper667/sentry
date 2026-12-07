@@ -10,6 +10,7 @@ from django.core.cache import cache
 from django.db import DatabaseError
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from sentry_sdk.types import Event
@@ -35,7 +36,7 @@ from sentry.testutils.silo import assume_test_silo_mode, control_silo_test
 from sentry.utils.security.orgauthtoken_token import generate_token, hash_token
 
 CONFIG = PARTNERS["truffle"]
-QUEUE = "sentry.api.endpoints.secret_scanning.partner.process_partner_findings"
+QUEUE = "sentry.security.secret_scanning.tasks.process_partner_findings"
 
 
 @control_silo_test
@@ -132,7 +133,7 @@ class SecretScanningPartnerEndpointTest(TestCase):
         self._caplog.set_level(logging.DEBUG)
         with self.tasks(), outbox_runner():
             response = self.post(self.body(plaintext))
-            findings.send_pending_notices()
+            findings.send_pending_notices(timezone.now())
 
         assert response.status_code == 202
         token.refresh_from_db()
@@ -169,11 +170,11 @@ class SecretScanningPartnerEndpointTest(TestCase):
 
         with self.tasks(), outbox_runner():
             assert self.post(body).status_code == 202
-            findings.send_pending_notices()
+            findings.send_pending_notices(timezone.now())
         with patch(QUEUE) as queue:
             assert self.post(body).status_code == 202
         with self.tasks():
-            findings.send_pending_notices()
+            findings.send_pending_notices(timezone.now())
 
         assert ExposedTokenPartnerFinding.objects.count() == 1
         queue.delay.assert_not_called()
@@ -291,14 +292,39 @@ class SecretScanningPartnerEndpointTest(TestCase):
     def test_rejects_malformed_payloads(self) -> None:
         publish_keys(CONFIG.keys_url, self.key.entry())
 
-        for body in (
-            b"not json",
-            b'{"id": "1"}',
-            b'[{"token": "sntrys_abc"}]',
-            b'[{"id": "1", "token": ""}]',
-            orjson.dumps([{"id": "x" * 257, "token": "sntrys_abc"}]),
-        ):
+        for body in (b"not json", b'{"id": "1"}'):
             assert self.post(body).status_code == 400, body
+
+    @responses.activate
+    def test_skips_malformed_findings_and_saves_the_rest(self) -> None:
+        publish_keys(CONFIG.keys_url, self.key.entry())
+        body = orjson.dumps(
+            [
+                {"token": "sntrys_abc"},
+                {"id": "empty", "token": ""},
+                {"id": "x" * 257, "token": "sntrys_abc"},
+                {"id": "bad-url", "token": "sntrys_abc", "url": 1},
+                {"id": "good", "token": "sntrys_abc"},
+            ]
+        )
+
+        with patch(QUEUE):
+            assert self.post(body).status_code == 202
+
+        assert list(ExposedTokenPartnerFinding.objects.values_list("finding_id", flat=True)) == [
+            "good"
+        ]
+
+    @responses.activate
+    def test_queues_findings_in_batches(self) -> None:
+        publish_keys(CONFIG.keys_url, self.key.entry())
+        body = orjson.dumps([{"id": str(i), "token": "sntrys_abc"} for i in range(25)])
+
+        with patch(QUEUE) as queue:
+            assert self.post(body).status_code == 202
+
+        sizes = [len(c.kwargs["finding_ids"]) for c in queue.delay.call_args_list]
+        assert sizes == [10, 10, 5]
 
     @responses.activate
     def test_rejects_too_many_findings(self) -> None:

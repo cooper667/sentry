@@ -25,7 +25,7 @@ from sentry.security.secret_scanning.signatures import (
     SignatureVerificationError,
     verify_partner_signature,
 )
-from sentry.security.secret_scanning.tasks import process_partner_findings
+from sentry.security.secret_scanning.tasks import queue_findings
 from sentry.utils import metrics
 from sentry.web.frontend.base import control_silo_view
 
@@ -110,7 +110,7 @@ class SecretScanningPartnerEndpoint(View):
 
         if finding_ids:
             try:
-                process_partner_findings.delay(finding_ids=finding_ids)
+                queue_findings(finding_ids)
             except Exception:
                 # The findings are saved, so the sweeper processes them later.
                 logger.warning(

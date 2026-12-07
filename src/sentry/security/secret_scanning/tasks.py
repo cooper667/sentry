@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from django.utils import timezone
 
 from sentry.security.secret_scanning import findings
@@ -5,7 +7,12 @@ from sentry.silo.base import SiloMode
 from sentry.tasks.base import instrumented_task
 from sentry.taskworker.namespaces import auth_control_tasks
 
-REQUEUE_BATCH_SIZE = 10
+
+def queue_findings(finding_ids: Sequence[int]) -> None:
+    for start in range(0, len(finding_ids), findings.TASK_BATCH_SIZE):
+        process_partner_findings.delay(
+            finding_ids=list(finding_ids[start : start + findings.TASK_BATCH_SIZE])
+        )
 
 
 @instrumented_task(
@@ -25,10 +32,9 @@ def process_partner_findings(finding_ids: list[int], **kwargs: object) -> None:
     silo_mode=SiloMode.CONTROL,
 )
 def requeue_stale_partner_findings(**kwargs: object) -> None:
-    ids = findings.stale_finding_ids(timezone.now())
-    for start in range(0, len(ids), REQUEUE_BATCH_SIZE):
-        process_partner_findings.delay(finding_ids=ids[start : start + REQUEUE_BATCH_SIZE])
-    findings.send_pending_notices()
+    now = timezone.now()
+    queue_findings(findings.stale_finding_ids(now))
+    findings.send_pending_notices(now)
 
 
 @instrumented_task(
@@ -38,7 +44,9 @@ def requeue_stale_partner_findings(**kwargs: object) -> None:
     silo_mode=SiloMode.CONTROL,
 )
 def report_overdue_partner_findings(**kwargs: object) -> None:
-    findings.report_overdue_findings(timezone.now())
+    now = timezone.now()
+    queue_findings(findings.recheck_not_found_findings(now))
+    findings.report_overdue_findings(now)
 
 
 @instrumented_task(

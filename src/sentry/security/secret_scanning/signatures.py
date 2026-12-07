@@ -3,7 +3,7 @@ import binascii
 import hashlib
 import logging
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from django.core.cache import cache
@@ -49,17 +49,17 @@ def verify_partner_signature(payload: bytes, signature: str, key_id: str, keys_u
 def _public_key(keys_url: str, key_id: str) -> ec.EllipticCurvePublicKey | None:
     cache_key = _keys_cache_key(keys_url)
     keys: dict[str, str] | None = cache.get(cache_key)
-    if (keys is None or key_id not in keys) and cache.add(
-        f"{cache_key}:refetch", True, REFETCH_THROTTLE_SECONDS
-    ):
-        fetched = _fetch_keys(keys_url)
-        if fetched is None:
-            if keys is None:
-                raise KeysUnavailable
-        else:
-            keys = fetched
-            cache.set(cache_key, keys, KEYS_CACHE_SECONDS)
-    pem = (keys or {}).get(key_id)
+    if keys is None or key_id not in keys:
+        if cache.add(f"{cache_key}:refetch", True, REFETCH_THROTTLE_SECONDS):
+            fetched = _fetch_keys(keys_url)
+            if fetched is not None:
+                keys = fetched
+                cache.set(cache_key, keys, KEYS_CACHE_SECONDS)
+        # No keys at all, because the fetch failed or another request is
+        # fetching them, so the partner should retry.
+        if keys is None:
+            raise KeysUnavailable
+    pem = keys.get(key_id)
     if pem is None:
         return None
     key = serialization.load_pem_public_key(pem.encode())
@@ -91,7 +91,7 @@ def _fetch_keys(keys_url: str) -> dict[str, str] | None:
             continue
         try:
             key = serialization.load_pem_public_key(pem.encode())
-        except ValueError:
+        except (ValueError, UnsupportedAlgorithm):
             continue
         if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(
             key.curve, ec.SECP256R1

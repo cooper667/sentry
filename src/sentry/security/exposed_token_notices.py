@@ -28,6 +28,11 @@ from sentry.utils.http import absolute_uri
 
 logger = logging.getLogger(__name__)
 
+# Revocations under references with this prefix came from a secret-scanning
+# partner. Their notices say only that the token was found in a public location,
+# and leave out the token's name and last use.
+PARTNER_REFERENCE_PREFIX = "partner:"
+
 # Rows with no recipients are retried on every run, in case an owner was added since.
 _UNNOTIFIED = (
     ExposedTokenNotificationStatus.PENDING,
@@ -68,21 +73,17 @@ class _Notice:
     context: dict[str, Any]
 
 
-def send_exposed_token_notices(
-    reference: str, *, dry_run: bool = True, found_by_partner: bool = False
-) -> NoticeSummary:
+def send_exposed_token_notices(reference: str, *, dry_run: bool = True) -> NoticeSummary:
     """
     Send one notice per affected organization, and one per user for personal
     tokens, covering every revocation under `reference` that hasn't been
     notified yet. Re-running only sends what's still pending.
 
-    `found_by_partner` notices say only that the token was found in a public
-    location, and leave out the token's name and last use.
     """
     sent = no_recipients = 0
     failures: list[int] = []
     for rows in _pending_groups(reference):
-        notice = _build_notice(rows, found_by_partner=found_by_partner)
+        notice = _build_notice(rows)
         if notice.recipients:
             status, notified_at = ExposedTokenNotificationStatus.SENT, timezone.now()
         else:
@@ -187,10 +188,26 @@ def _pending_groups(reference: str) -> list[list[ExposedTokenRevocation]]:
     return list(groups.values())
 
 
-def _build_notice(
-    rows: Sequence[ExposedTokenRevocation], *, found_by_partner: bool = False
-) -> _Notice:
+def unnotified_references(prefix: str, since: datetime) -> list[str]:
+    """
+    References starting with `prefix` that have revocations since `since` whose
+    owners haven't been notified yet.
+    """
+    return list(
+        ExposedTokenRevocation.objects.filter(
+            reference__startswith=prefix,
+            date_added__gte=since,
+            notification_status__in=_UNNOTIFIED,
+        )
+        .order_by("reference")
+        .values_list("reference", flat=True)
+        .distinct()
+    )
+
+
+def _build_notice(rows: Sequence[ExposedTokenRevocation]) -> _Notice:
     first = rows[0]
+    found_by_partner = first.reference.startswith(PARTNER_REFERENCE_PREFIX)
     org_name = org_slug = None
     project_slugs: dict[int, str | None] = {}
     if first.organization_id is None:

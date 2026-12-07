@@ -1,10 +1,15 @@
+from unittest.mock import patch
+
 import pytest
 import responses
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
 from django.core.cache import cache
 
 from sentry.security.secret_scanning.signatures import (
     KeysUnavailable,
     SignatureVerificationError,
+    _keys_cache_key,
     verify_partner_signature,
 )
 from sentry.testutils.cases import TestCase
@@ -115,3 +120,31 @@ class VerifyPartnerSignatureTest(TestCase):
             self.verify(self.key.sign(PAYLOAD), self.key.key_id)
 
         assert len(responses.calls) == 2
+
+    @responses.activate
+    def test_empty_cache_while_another_request_fetches_is_retryable(self) -> None:
+        publish_keys(KEYS_URL, self.key.entry())
+        # Another request holds the refetch lock.
+        cache.add(f"{_keys_cache_key(KEYS_URL)}:refetch", True, 60)
+
+        with pytest.raises(KeysUnavailable):
+            self.verify(self.key.sign(PAYLOAD), self.key.key_id)
+
+        assert not responses.calls
+
+    @responses.activate
+    def test_skips_keys_the_backend_does_not_support(self) -> None:
+        other = PartnerKey()
+        publish_keys(KEYS_URL, other.entry(), self.key.entry())
+        load = serialization.load_pem_public_key
+
+        def load_or_reject(data: bytes, *args: object) -> object:
+            if data == other.pem.encode():
+                raise UnsupportedAlgorithm("unsupported")
+            return load(data)
+
+        with patch(
+            "sentry.security.secret_scanning.signatures.serialization.load_pem_public_key",
+            side_effect=load_or_reject,
+        ):
+            self.verify(self.key.sign(PAYLOAD), self.key.key_id)
