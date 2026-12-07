@@ -54,7 +54,10 @@ import {
 } from 'sentry/views/explore/components/toolbar/toolbarVisualize/visualizeTransformations';
 import type {BaseVisualize} from 'sentry/views/explore/contexts/pageParamsContext/visualizes';
 import {DEFAULT_VISUALIZATION} from 'sentry/views/explore/contexts/pageParamsContext/visualizes';
-import {type SamplingMode} from 'sentry/views/explore/hooks/useProgressiveQuery';
+import {
+  type RPCQueryExtras,
+  type SamplingMode,
+} from 'sentry/views/explore/hooks/useProgressiveQuery';
 import {Tab, useTab} from 'sentry/views/explore/hooks/useTab';
 import {useTopEvents} from 'sentry/views/explore/hooks/useTopEvents';
 import {useQueryParamsGroupBys} from 'sentry/views/explore/queryParams/context';
@@ -99,6 +102,7 @@ interface ExploreChartsProps {
   setVisualizes: (visualizes: BaseVisualize[]) => void;
   timeseriesResult: SortedTimeSeries;
   visualizes: readonly Visualize[];
+  queryExtras?: RPCQueryExtras;
   samplingMode?: SamplingMode;
 }
 
@@ -129,6 +133,7 @@ export function ExploreCharts({
   visualizes,
   setVisualizes,
   samplingMode,
+  queryExtras,
 }: ExploreChartsProps) {
   const topEvents = useTopEvents();
 
@@ -180,6 +185,7 @@ export function ExploreCharts({
               timeseriesResult={timeseriesResult}
               visualizes={group.visualizes}
               samplingMode={samplingMode}
+              queryExtras={queryExtras}
               topEvents={topEvents}
               rawSpanCounts={rawSpanCounts}
             />
@@ -287,6 +293,7 @@ interface ChartProps {
    * The visualizes plotted on this chart.
    */
   visualizes: readonly Visualize[];
+  queryExtras?: RPCQueryExtras;
   samplingMode?: SamplingMode;
   topEvents?: number;
 }
@@ -302,6 +309,7 @@ function Chart({
   visualizes,
   timeseriesResult,
   samplingMode,
+  queryExtras,
   topEvents,
 }: ChartProps) {
   // Every visualize in a chart shares the chart type and visibility, so the
@@ -413,6 +421,11 @@ function Chart({
       query,
       extrapolate,
       sampling: samplingMode,
+      // History has to be filtered like the chart, or Seer compares different data
+      caseInsensitive: Boolean(queryExtras?.caseInsensitive),
+      logQuery: queryExtras?.logQuery,
+      metricQuery: queryExtras?.metricQuery,
+      spanQuery: queryExtras?.spanQuery,
       transformations: organization.features.includes(
         'explore-interpolation-and-smoothing'
       )
