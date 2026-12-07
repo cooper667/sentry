@@ -57,10 +57,7 @@
   },
   "components/card.tsx": {"@sentry/scraps/no-dom-coupling": {"count": 1}},
   "components/carousel.tsx": {"@sentry/scraps/prefer-primitives": {"count": 1}},
-  "components/charts/baseChart.tsx": {
-    "@sentry/scraps/no-dom-coupling": {"count": 6},
-    "@sentry/scraps/prefer-tokens": {"count": 1}
-  },
+  "components/charts/baseChart.tsx": {"@sentry/scraps/no-dom-coupling": {"count": 6}},
   "components/charts/breakdownBars.tsx": {
     "@sentry/scraps/prefer-primitives": {"count": 3}
   },
@@ -928,14 +925,8 @@
   "debug/notifications/components/debugNotificationsSidebar.tsx": {
     "@sentry/scraps/no-dom-coupling": {"count": 1}
   },
-  "debug/notifications/previews/discordPreview.tsx": {
-    "@sentry/scraps/prefer-tokens": {"count": 3}
-  },
   "debug/notifications/previews/emailPreview.tsx": {
     "@sentry/scraps/no-dom-coupling": {"count": 1}
-  },
-  "debug/notifications/previews/teamsPreview.tsx": {
-    "@sentry/scraps/prefer-tokens": {"count": 1}
   },
   "debug/notifications/views/index.tsx": {
     "@sentry/scraps/prefer-primitives": {"count": 1}
@@ -1402,8 +1393,7 @@
   "views/explore/logs/styles.tsx": {
     "@sentry/scraps/no-dom-coupling": {"count": 12},
     "@sentry/scraps/no-manual-table": {"count": 1},
-    "@sentry/scraps/prefer-primitives": {"count": 9},
-    "@sentry/scraps/prefer-tokens": {"count": 1}
+    "@sentry/scraps/prefer-primitives": {"count": 9}
   },
   "views/explore/logs/tables/logsInfiniteTable.spec.tsx": {
     "@sentry/prefer-fake-timers": {"count": 1},
@@ -2227,9 +2217,6 @@
   },
   "views/seerExplorer/components/chat/toolUse.tsx": {
     "@sentry/scraps/no-dom-coupling": {"count": 3}
-  },
-  "views/seerExplorer/components/emptyState.tsx": {
-    "@sentry/scraps/prefer-tokens": {"count": 2}
   },
   "views/seerExplorer/components/fileDiffViewer.tsx": {
     "@sentry/scraps/no-dom-coupling": {"count": 1},
