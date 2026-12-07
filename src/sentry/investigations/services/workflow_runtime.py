@@ -30,7 +30,6 @@ from sentry.notebooks.services.notebooks import (
 )
 from sentry.notebooks.services.workflow import open_workflow_notebook
 from sentry.viewer_context import ActorId, ActorType
-from sentry.workflow_engine.models import Detector
 
 PAUSED_RECOVERY_INTERVAL = timedelta(hours=1)
 RECOVERY_CLAIM_TTL = timedelta(minutes=1)
@@ -251,46 +250,12 @@ def _breach_notebook(
     )
 
 
-def _anomaly_detector(
-    organization: Organization,
-    definition: dict[str, Any],
-    workflow_input: dict[str, Any],
-    destination: dict[str, Any] | None,
-    creator: ActorId,
-) -> Detector | None:
-    """The detector whose anomaly started this run, when the caller chose no notebook.
-
-    Only the detector's own service account starts these runs, so a run owned by anyone
-    else keeps a manual notebook.
-    """
-    from sentry.workflow_engine.handlers.detector_outcome.seer_investigation import (
-        SERVICE_ACCOUNT_CONFIG_KEY,
-    )
-
-    detector_id = workflow_input.get("detector_id")
-    if (
-        workflow_input.get("type") != "anomaly"
-        or type(detector_id) is not int
-        or creator.type != ActorType.SERVICE_ACCOUNT
-        or not definition.get("notebook")
-        or destination is None
-        or destination.get("notebookId") is not None
-    ):
-        return None
-    detector = Detector.objects.get_or_none(
-        id=detector_id, project__organization_id=organization.id
-    )
-    if detector is None or detector.config.get(SERVICE_ACCOUNT_CONFIG_KEY) != creator.id:
-        return None
-    return detector
-
-
 def _detector_notebook(
-    organization: Organization, detector: Detector, run: WorkflowRun, project_ids: list[int]
+    organization: Organization, detector_id: int, run: WorkflowRun, project_ids: list[int]
 ) -> tuple[Notebook, bool]:
     # The detector sends its trigger's occurrence UUID as the request ID, so each trigger
     # gets its own notebook.
-    source_key = f"{NotebookSourceType.DETECTOR}:{detector.id}:{run.request_id}"
+    source_key = f"{NotebookSourceType.DETECTOR}:{detector_id}:{run.request_id}"
     return get_or_create_source_notebook(
         organization=organization,
         source_key=source_key,
@@ -303,7 +268,7 @@ def _detector_notebook(
             source_key=source_key,
             source={
                 "type": NotebookSourceType.DETECTOR,
-                "ref": {"detectorId": str(detector.id), "occurrenceId": str(run.request_id)},
+                "ref": {"detectorId": str(detector_id), "occurrenceId": str(run.request_id)},
             },
             source_revision=revision,
             filters={},
@@ -340,9 +305,6 @@ def create_run(
     source = _breach_source(definition, checkpoint["input"], destination)
     creator = ActorId(ActorType(identity["actor_type"]), identity["actor_id"])
     owner = run_owner(creator)
-    detector = _anomaly_detector(
-        organization, definition, checkpoint["input"], destination, creator
-    )
     if source is not None and not actor_can_investigate(
         organization=organization, actor=creator, project_ids=[]
     ):
@@ -385,9 +347,18 @@ def create_run(
                             destination["projectIds"],
                             creator,
                         )
-                    elif detector is not None:
+                    elif (
+                        target is None
+                        and checkpoint["input"].get("type") == "anomaly"
+                        and creator.type == ActorType.SERVICE_ACCOUNT
+                    ):
+                        # An anomaly detector starts its run as its service account. A
+                        # person can start the same workflow by hand, and that run is manual.
                         target, new_source_notebook = _detector_notebook(
-                            organization, detector, run, destination["projectIds"]
+                            organization,
+                            checkpoint["input"]["detector_id"],
+                            run,
+                            destination["projectIds"],
                         )
                     notebook = open_workflow_notebook(
                         organization,

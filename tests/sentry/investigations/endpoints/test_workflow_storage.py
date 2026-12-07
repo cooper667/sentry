@@ -436,29 +436,36 @@ class WorkflowStorageTest(APITestCase):
         assert notebook.title == default_notebook_title(NotebookSourceType.DETECTOR)
         assert not binding.preserve_title
 
-    @with_feature("organizations:service-accounts")
-    def test_anomaly_run_as_another_account_gets_a_manual_notebook(self) -> None:
-        account = self.create_service_account(
-            organization=self.organization, scope_list=["org:read"], all_projects=True
-        )
-        other = self.create_service_account(
-            organization=self.organization,
-            name="other",
-            scope_list=["org:read"],
-            all_projects=True,
-        )
+    def test_anomaly_run_a_user_started_gets_a_manual_notebook(self) -> None:
         detector = self.create_detector(
-            project=self.project,
-            type=DetectorType.ANOMALY_DETECTION.value,
-            config={"service_account_id": account.id},
+            project=self.project, type=DetectorType.ANOMALY_DETECTION.value
         )
-        self._anomaly_run_as(other.id, detector.id)
+        self.checkpoint["input"] = {"type": "anomaly", "detector_id": detector.id}
         response = self.client.post(self.url, self.payload, format="json", **self.system)
         assert response.status_code == 200, response.data
 
         notebook = NotebookWorkflowRun.objects.get(run_id=self.run_id).notebook
         assert notebook.source_type == NotebookSourceType.MANUAL
         assert notebook.source_key is None
+
+    @with_feature("organizations:service-accounts")
+    def test_detector_anomaly_goes_into_the_notebook_the_caller_picked(self) -> None:
+        account = self.create_service_account(
+            organization=self.organization, scope_list=["org:read"], all_projects=True
+        )
+        detector = self.create_detector(
+            project=self.project,
+            type=DetectorType.ANOMALY_DETECTION.value,
+            config={"service_account_id": account.id},
+        )
+        target = self.create_notebook(organization=self.organization, created_by=self.user)
+        self._anomaly_run_as(account.id, detector.id)
+        self.payload["destination"]["notebookId"] = target.id
+        response = self.client.post(self.url, self.payload, format="json", **self.system)
+        assert response.status_code == 200, response.data
+
+        assert NotebookWorkflowRun.objects.get(run_id=self.run_id).notebook_id == target.id
+        assert not Notebook.objects.filter(source_type=NotebookSourceType.DETECTOR).exists()
 
     def test_queue_time_activity_and_reporting_phases(self) -> None:
         self.checkpoint.update(status="pending", created_at="2025-01-01T00:00:00Z")
