@@ -11,7 +11,7 @@ import type {
   PlottableTimeSeriesValueType,
 } from './plottable';
 
-export interface AnomalyBucket {
+interface AnomalyBucket {
   isAnomaly: boolean;
   /**
    * Bucket start, in milliseconds
@@ -55,18 +55,13 @@ type AnomaliesConfig = {
    * Bucket width, in milliseconds
    */
   interval: number;
-  /**
-   * Identifies the plottable. It prefixes the ECharts series IDs and names, so
-   * it must be unique among the chart's plottables
-   */
   name: string;
 };
 
 type AnomaliesPlottingOptions = {
   theme: Theme;
   /**
-   * Anomaly areas are clipped to these bounds. Pass the plotted data's first
-   * and last timestamps
+   * Anomaly areas are clipped to these bounds
    */
   bounds?: TimeRange;
 };
@@ -76,10 +71,7 @@ const ANOMALY_AREA_OPACITY = 0.35;
 const HIGHLIGHTED_ANOMALY_AREA_OPACITY = 0.6;
 
 /**
- * How far either side of a bucket the upper bound is averaged over, so 1 hour
- * in all. Seer's bounds are percentiles of random samples taken separately for
- * each bucket, so they jitter from bucket to bucket. The jitter is noise, and
- * it's only visible with short intervals.
+ * Used for smoothing bounds
  */
 const SMOOTHING_HALF_WINDOW_MS = 30 * 60_000;
 
@@ -99,8 +91,8 @@ const NON_INTERACTIVE = {
 } as const;
 
 /**
- * Seer's Prophet bounds can have a lot of noise and jitter, so the
- * bounds are smoothed using a moving average of neighbours within
+ * Seer's Prophet bounds have a lot jitter the smaller the interval, so
+ * the bounds are smoothed using a moving average of neighbours within
  * half buckets. Missing values are skipped.
  */
 export function smoothBound(
@@ -260,7 +252,6 @@ export class Anomalies implements Plottable {
     };
 
     return [
-      // The wash sits behind the data, and the dashed line over it
       {
         ...shared,
         id: `${this.name}-above`,

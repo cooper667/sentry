@@ -20,7 +20,9 @@ import {useChartLayers} from 'sentry/components/charts/useChartLayers';
 import {DroppedDataFilterNote} from 'sentry/components/droppedData/droppedDataFilterNote';
 import {DroppedDataLLMContext} from 'sentry/components/droppedData/droppedDataLLMContext';
 import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
+import {MAX_PICKABLE_DAYS} from 'sentry/constants';
 import {t} from 'sentry/locale';
+import {getOverride} from 'sentry/overrideRegistry';
 import type {ReactEchartsRef} from 'sentry/types/echarts';
 import {defined} from 'sentry/utils/defined';
 import {getAnomalyWindow} from 'sentry/utils/timeSeries/anomalyDetection/getAnomalyWindow';
@@ -30,10 +32,8 @@ import {getTimeSeriesForQuery} from 'sentry/utils/timeSeries/getTimeSeriesForQue
 import {useChartInterval} from 'sentry/utils/useChartInterval';
 import {useDismissAlert} from 'sentry/utils/useDismissAlert';
 import {useOrganization} from 'sentry/utils/useOrganization';
-import {AnomalyType} from 'sentry/views/alerts/types';
 import {WidgetSyncContextProvider} from 'sentry/views/dashboards/contexts/widgetSyncContext';
 import {plottablesCanBeVisualized} from 'sentry/views/dashboards/widgets/plottablesCanBeVisualized';
-import {Anomalies} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/anomalies';
 import {TimeSeriesWidgetVisualization} from 'sentry/views/dashboards/widgets/timeSeriesWidget/timeSeriesWidgetVisualization';
 import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
 import {useChartSelection} from 'sentry/views/explore/components/attributeBreakdowns/chartSelectionContext';
@@ -116,8 +116,6 @@ const CHART_TYPE_TO_ICON: Record<ChartType, 'line' | 'area' | 'bar' | 'heatmap'>
 };
 
 const EXPLORE_CHART_GROUP = 'explore-charts_group';
-
-const ANOMALIES_NAME = '__anomalies__';
 
 // Several aggregates over the top groups can share a chart, which can put
 // dozens of series in one tooltip.
@@ -311,6 +309,11 @@ function Chart({
   const visualize = visualizes[0]!;
 
   const organization = useOrganization();
+  // The org's event retention, which the backend marks older buckets with. Not
+  // the date picker's limit: that also covers downsampled spans kept far longer
+  const useGetMaxRetentionDays =
+    getOverride('react-hook:use-get-max-retention-days') ?? (() => MAX_PICKABLE_DAYS);
+  const retentionDays = useGetMaxRetentionDays() ?? MAX_PICKABLE_DAYS; // oxlint-disable-line react/hooks -- Hook comes from the override registry, which is populated before React renders.
 
   const {chartSelection, setChartSelection} = useChartSelection();
   const [tab] = useTab();
@@ -375,6 +378,7 @@ function Chart({
     datetime: selection.datetime,
     groupBys,
     interval: chartInterval,
+    retentionDays,
     yAxisCount: visualizes.length,
   });
 
@@ -388,7 +392,7 @@ function Chart({
     showConfidence,
   } = useChartLayers({
     anomalies: hasAnomalyDetection
-      ? {disabledReason: anomalyWindow.ok ? undefined : anomalyWindow.reason}
+      ? {disabledReason: anomalyWindow.disabledReason}
       : undefined,
     dataset,
     interval: chartInterval,
@@ -415,32 +419,8 @@ function Chart({
         ? [visualize.transformations]
         : undefined,
     },
-    window: showAnomalies && anomalyWindow.ok ? anomalyWindow.window : null,
+    window: showAnomalies ? anomalyWindow.window : null,
   });
-
-  const anomalyIntervalMs = anomalyWindow.ok
-    ? anomalyWindow.window.intervalMinutes * 60_000
-    : null;
-  const anomalyDataType = plottables[0]?.dataType;
-  const anomalies = useMemo(() => {
-    if (!showAnomalies || !anomaliesResult.anomalies || !anomalyIntervalMs) {
-      return;
-    }
-    return new Anomalies(
-      anomaliesResult.anomalies.map(anomaly => ({
-        timestamp: anomaly.timestamp * 1000,
-        isAnomaly:
-          anomaly.anomaly.anomaly_type === AnomalyType.HIGH_CONFIDENCE ||
-          anomaly.anomaly.anomaly_type === AnomalyType.LOW_CONFIDENCE,
-        yhatUpper: anomaly.yhat_upper,
-      })),
-      {
-        name: ANOMALIES_NAME,
-        dataType: anomalyDataType ?? 'number',
-        interval: anomalyIntervalMs,
-      }
-    );
-  }, [showAnomalies, anomaliesResult.anomalies, anomalyIntervalMs, anomalyDataType]);
   const hasExtrapolationConfidenceFooter = useHasExtrapolationConfidenceFooter();
 
   const Title = (
@@ -638,7 +618,7 @@ function Chart({
               chartInfo={chartInfo}
               chartRef={chartRef}
               plottables={plottables}
-              anomalies={anomalies}
+              anomalies={anomaliesResult.anomalies}
               tooltipLimit={MAX_TOOLTIP_SERIES}
               droppedData={droppedData.band}
               isDroppedDataLoading={droppedData.isLoading}

@@ -9,11 +9,14 @@ import type {DiscoverDatasets} from 'sentry/utils/discover/types';
 import {useFetchEventsTimeSeries} from 'sentry/utils/timeSeries/useFetchEventsTimeSeries';
 import {useOrganization} from 'sentry/utils/useOrganization';
 import {useProjects} from 'sentry/utils/useProjects';
-import type {Anomaly} from 'sentry/views/alerts/types';
+import {AnomalyType, type Anomaly} from 'sentry/views/alerts/types';
+import {isAPlottableTimeSeriesValueType} from 'sentry/views/dashboards/widgets/common/typePredicates';
 import type {
   TimeSeries,
   TimeSeriesItem,
 } from 'sentry/views/dashboards/widgets/common/types';
+import {Anomalies} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/anomalies';
+import {FALLBACK_TYPE} from 'sentry/views/dashboards/widgets/timeSeriesWidget/settings';
 
 import type {AnomalyWindow} from './getAnomalyWindow';
 
@@ -24,6 +27,8 @@ const SEER_CONFIG = {
   expected_seasonality: 'auto',
   sensitivity: 'medium',
 } as const;
+
+const ANOMALIES_NAME = '__anomalies__';
 
 /**
  * An anomaly with Prophet's expected range for its bucket. Seer flags anomalies
@@ -174,12 +179,32 @@ export function useAnomalies({
     enabled: payload !== null,
   });
 
-  return {
-    anomalies: anomaliesResult.data,
-    error: historyResult.error ?? anomaliesResult.error,
-    isLoading: historyResult.isLoading || anomaliesResult.isLoading,
-    notEnoughHistory:
-      (historyResult.isSuccess && historicalData.length === 0) ||
-      anomaliesResult.data?.length === 0,
-  };
+  // Builds what to plot on the timeseries chart
+  const intervalMinutes = anomalyWindow?.intervalMinutes;
+  const dataType = chartTimeSeries?.meta.valueType;
+  const anomalies = useMemo(() => {
+    if (!anomaliesResult.data || !intervalMinutes) {
+      return;
+    }
+    return new Anomalies(
+      anomaliesResult.data.map(anomaly => ({
+        timestamp: anomaly.timestamp * 1000,
+        isAnomaly:
+          anomaly.anomaly.anomaly_type === AnomalyType.HIGH_CONFIDENCE ||
+          anomaly.anomaly.anomaly_type === AnomalyType.LOW_CONFIDENCE,
+        yhatUpper: anomaly.yhat_upper,
+      })),
+      {
+        name: ANOMALIES_NAME,
+        // The bounds are values of the chart's series, so they share its type
+        dataType:
+          dataType && isAPlottableTimeSeriesValueType(dataType)
+            ? dataType
+            : FALLBACK_TYPE,
+        interval: intervalMinutes * 60_000,
+      }
+    );
+  }, [anomaliesResult.data, intervalMinutes, dataType]);
+
+  return {anomalies, isLoading: historyResult.isLoading || anomaliesResult.isLoading};
 }

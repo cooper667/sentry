@@ -17,12 +17,14 @@ const MAX_SPAN_MINUTES = 14 * DAY_MINUTES;
 // twice, and 1 day is added as a buffer for range cuts. Seer trims history past
 // its limit for the interval (7 days at 5 minutes, up to 60 days at 6 hours).
 const MIN_HISTORY_MINUTES = 15 * DAY_MINUTES;
+const SEER_MIN_HISTORY_MINUTES = 7 * DAY_MINUTES;
 const SEER_INTERVAL_MINUTES: ReadonlySet<number> = new Set([5, 10, 15, 30, 60, 180, 360]);
 
 interface AnomalyChartState {
   datetime: PageFilterDatetime;
   groupBys: readonly string[];
   interval: string;
+  retentionDays: number;
   yAxisCount: number;
 }
 
@@ -34,12 +36,15 @@ export interface AnomalyWindow {
   intervalMinutes: number;
 }
 
+/**
+ * Exactly one of the two is set, so callers read each without checking which
+ */
 export type AnomalyWindowResult =
-  | {ok: true; window: AnomalyWindow}
-  | {ok: false; reason: string};
+  | {disabledReason: undefined; window: AnomalyWindow}
+  | {disabledReason: string; window: null};
 
-function disabled(reason: string): AnomalyWindowResult {
-  return {ok: false, reason};
+function disabled(disabledReason: string): AnomalyWindowResult {
+  return {disabledReason, window: null};
 }
 
 /**
@@ -78,6 +83,7 @@ export function getAnomalyWindow({
   datetime,
   groupBys,
   interval,
+  retentionDays,
   yAxisCount,
 }: AnomalyChartState): AnomalyWindowResult {
   if (groupBys.some(groupBy => groupBy !== '')) {
@@ -102,13 +108,28 @@ export function getAnomalyWindow({
     return disabled(t('Select a time range that has already started'));
   }
 
-  const historyMinutes = getHistoryMinutes(spanMinutes);
+  // History older than the retention period is gone, so start it at the first
+  // whole bucket that's kept
+  const retentionStart =
+    Math.ceil((now - retentionDays * DAY_MINUTES * MINUTE_MS) / intervalMs) * intervalMs;
+  const historyStart = Math.max(
+    chartStart - getHistoryMinutes(spanMinutes) * MINUTE_MS,
+    retentionStart
+  );
+  if (chartStart - historyStart < SEER_MIN_HISTORY_MINUTES * MINUTE_MS) {
+    return disabled(
+      t(
+        'Select a more recent time range, required history range falls outside of retention'
+      )
+    );
+  }
+
   return {
-    ok: true,
+    disabledReason: undefined,
     window: {
       intervalMinutes,
       historyRange: {
-        start: getUtcDateString(chartStart - historyMinutes * MINUTE_MS),
+        start: getUtcDateString(historyStart),
         end: getUtcDateString(chartStart + intervalMs),
       },
     },

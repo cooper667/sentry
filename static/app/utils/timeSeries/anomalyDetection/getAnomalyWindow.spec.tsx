@@ -28,6 +28,7 @@ function getWindow(
     datetime,
     interval,
     groupBys: [''],
+    retentionDays: 90,
     yAxisCount: 1,
     ...overrides,
   });
@@ -76,13 +77,16 @@ describe('getAnomalyWindow', () => {
       'Select an interval between 5 minutes and 6 hours',
     ],
   ])('is disabled with %s', (_, datetime, interval, overrides, reason) => {
-    expect(getWindow(datetime, interval, overrides)).toEqual({ok: false, reason});
+    expect(getWindow(datetime, interval, overrides)).toEqual({
+      disabledReason: reason,
+      window: null,
+    });
   });
 
   it('fetches history before a relative range, from now rounded to the interval', () => {
     jest.setSystemTime(NOW + 20 * 60_000);
     expect(getWindow(relative('7d'), '1h')).toEqual({
-      ok: true,
+      disabledReason: undefined,
       window: {
         intervalMinutes: 60,
         historyRange: {start: '2026-11-01T12:00:00', end: '2026-11-16T13:00:00'},
@@ -93,11 +97,35 @@ describe('getAnomalyWindow', () => {
   it('fetches history before an absolute range', () => {
     const end = NOW - 10 * DAY_MS;
     expect(getWindow(absolute(end - 14 * DAY_MS, end), '1h')).toEqual({
-      ok: true,
+      disabledReason: undefined,
       window: {
         intervalMinutes: 60,
         historyRange: {start: '2026-10-15T12:00:00', end: '2026-10-30T13:00:00'},
       },
+    });
+  });
+
+  it('only fetches history from within retention', () => {
+    const end = NOW - 5 * DAY_MS;
+    expect(
+      getWindow(absolute(end - 14 * DAY_MS, end), '1h', {retentionDays: 30})
+    ).toEqual({
+      disabledReason: undefined,
+      window: {
+        intervalMinutes: 60,
+        historyRange: {start: '2026-10-24T12:00:00', end: '2026-11-04T13:00:00'},
+      },
+    });
+  });
+
+  it('is disabled with under 7 days of retained history', () => {
+    const end = NOW - 10 * DAY_MS;
+    expect(
+      getWindow(absolute(end - 14 * DAY_MS, end), '1h', {retentionDays: 30})
+    ).toEqual({
+      disabledReason:
+        'Select a more recent time range, with 7 days of retained data before it',
+      window: null,
     });
   });
 
@@ -106,13 +134,13 @@ describe('getAnomalyWindow', () => {
       new Date('2026-11-20T00:00:00Z').getTime(),
       new Date('2026-11-20T23:59:59Z').getTime()
     );
-    expect(getWindow(datetime, '5m').ok).toBe(true);
+    expect(getWindow(datetime, '5m').window).not.toBeNull();
   });
 
   it('is disabled when the range has not started', () => {
     expect(getWindow(absolute(NOW + HOUR_MS, NOW + 2 * DAY_MS), '1h')).toEqual({
-      ok: false,
-      reason: 'Select a time range that has already started',
+      disabledReason: 'Select a time range that has already started',
+      window: null,
     });
   });
 });

@@ -36,10 +36,6 @@ interface UseChartLayersParams {
    */
   plottables: Plottable[];
   source: DroppedDataAnalyticsSource;
-  /**
-   * Offers the Anomalies layer. A `disabledReason` shows it disabled, with the
-   * reason as its tooltip
-   */
   anomalies?: {disabledReason?: string};
   enabled?: boolean;
   hidden?: boolean;
