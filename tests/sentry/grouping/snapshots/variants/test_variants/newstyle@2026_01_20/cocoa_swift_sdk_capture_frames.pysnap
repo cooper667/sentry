@@ -2,7 +2,7 @@
 source: tests/sentry/grouping/test_variants.py::test_variants
 ---
 app:
-  hash: "37f5a0a4f2b7f0fd8279bd4c137183bd"
+  hash: "5356439d129454e309d0bdecbbaa9e0b"
   contributing component: threads
   hint: None
   root_component:
@@ -27,10 +27,10 @@ app:
           frame* (marked in-app by the client)
             function*
               "MyApp.reportInfo"
-          frame* (marked in-app by the client)
+          frame (marked out of app by built-in stacktrace rule (family:native function:SentrySDK.capture* -app))
             function*
               "SentrySDK.capture"
-          frame* (marked in-app by the client)
+          frame (marked out of app by built-in stacktrace rule (family:native function:* SentrySDK.capture* -app))
             function*
               "closure in SentrySDK.capture"
           frame (marked out of app by built-in stacktrace rule (family:native function:?[[]Sentry* -app))
@@ -39,7 +39,7 @@ app:
           frame (marked out of app by built-in stacktrace rule (family:native function:?[[]Sentry* -app))
             function*
               "-[SentryClient captureMessage:withScope:]"
-          frame* (marked in-app by the client)
+          frame (marked out of app by built-in stacktrace rule (family:native function:SentryDefaultThreadInspector.getCurrentThreads* -app))
             function*
               "SentryDefaultThreadInspector.getCurrentThreads"
 --------------------------------------------------------------------------

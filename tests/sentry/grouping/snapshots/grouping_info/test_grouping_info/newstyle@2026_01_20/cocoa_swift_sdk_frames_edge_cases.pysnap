@@ -135,8 +135,8 @@ source: tests/sentry/grouping/test_grouping_info.py::test_grouping_info
                     ]
                   },
                   {
-                    "contributes": true,
-                    "hint": "marked in-app by the client",
+                    "contributes": false,
+                    "hint": "marked out of app by built-in stacktrace rule (family:native function:SentryDefaultThreadInspector.getCurrentThreads* -app)",
                     "id": "frame",
                     "name": null,
                     "values": [
@@ -197,8 +197,8 @@ source: tests/sentry/grouping/test_grouping_info.py::test_grouping_info
                     ]
                   },
                   {
-                    "contributes": true,
-                    "hint": "marked in-app by the client",
+                    "contributes": false,
+                    "hint": "marked out of app by built-in stacktrace rule (family:native function:SentrySDK.capture* -app)",
                     "id": "frame",
                     "name": null,
                     "values": [
@@ -290,8 +290,8 @@ source: tests/sentry/grouping/test_grouping_info.py::test_grouping_info
                     ]
                   },
                   {
-                    "contributes": true,
-                    "hint": "marked in-app by the client",
+                    "contributes": false,
+                    "hint": "marked out of app by built-in stacktrace rule (family:native function:SentryDefaultThreadInspector.getCurrentThreads* -app)",
                     "id": "frame",
                     "name": null,
                     "values": [
@@ -328,7 +328,7 @@ source: tests/sentry/grouping/test_grouping_info.py::test_grouping_info
       },
       "contributes": true,
       "description": "exception stacktrace — in-app frames",
-      "hash": "31c85ce190c5a54eec2056a97104642f",
+      "hash": "ea8ba07bb7acbe6c9d1817ca82be3949",
       "hint": null,
       "key": "app_exception_stacktrace",
       "type": "component"

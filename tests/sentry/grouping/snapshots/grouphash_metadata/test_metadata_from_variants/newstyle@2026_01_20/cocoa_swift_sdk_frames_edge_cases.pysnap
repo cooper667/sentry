@@ -22,7 +22,7 @@ metrics with tags: {
 ---
 contributing variants:
   app*
-    hash: "31c85ce190c5a54eec2056a97104642f"
+    hash: "ea8ba07bb7acbe6c9d1817ca82be3949"
     contributing component: exception
     hint: None
     root_component:
@@ -39,22 +39,13 @@ contributing variants:
                 "MyApp.SentrySDKHelper.capture"
             frame* (marked in-app by the client)
               function*
-                "SentryDefaultThreadInspector.getCurrentThreads"
-            frame* (marked in-app by the client)
-              function*
                 "CustomerSentrySDK.capture"
-            frame* (marked in-app by the client)
-              function*
-                "SentrySDK.capture"
             frame* (marked in-app by the client)
               function*
                 "SentrySDKSetup.configure"
             frame* (marked in-app by the client)
               function*
                 "SentryDefaultThreadInspector.getThreadName"
-            frame* (marked in-app by the client)
-              function*
-                "SentryDefaultThreadInspector.getCurrentThreads"
   system*
     hash: "92be06a0befc44bd0968a8cccd932d19"
     contributing component: exception

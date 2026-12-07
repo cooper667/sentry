@@ -22,7 +22,7 @@ metrics with tags: {
 ---
 contributing variants:
   app*
-    hash: "37f5a0a4f2b7f0fd8279bd4c137183bd"
+    hash: "5356439d129454e309d0bdecbbaa9e0b"
     contributing component: threads
     hint: None
     root_component:
@@ -38,15 +38,6 @@ contributing variants:
             frame* (marked in-app by the client)
               function*
                 "MyApp.reportInfo"
-            frame* (marked in-app by the client)
-              function*
-                "SentrySDK.capture"
-            frame* (marked in-app by the client)
-              function*
-                "closure in SentrySDK.capture"
-            frame* (marked in-app by the client)
-              function*
-                "SentryDefaultThreadInspector.getCurrentThreads"
   system*
     hash: "cb6b869a5c6a08353e480ccae62e2643"
     contributing component: threads
