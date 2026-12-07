@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Collection
+from contextlib import ExitStack
 from typing import Annotated, Any, Final, Literal, NotRequired, TypedDict
 
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -45,11 +46,13 @@ from sentry.issues.action_log.types import ActionSource, GroupActorType
 from sentry.issues.endpoints.bases.group import GroupAiEndpoint, GroupAiPermission
 from sentry.issues.formatting.autofix import format_autofix
 from sentry.issues.formatting.mixin import VALID_FORMATS, FormattableResponseMixin
+from sentry.locks import locks
 from sentry.models.activity import Activity
 from sentry.models.group import Group
 from sentry.models.organization import Organization
 from sentry.models.project import Project
 from sentry.ratelimits.config import RateLimitConfig
+from sentry.seer.agent.client_models import SeerRunState
 from sentry.seer.autofix.autofix_agent import (
     get_autofix_agent_state,
     get_autofix_run_state,
@@ -112,6 +115,7 @@ from sentry.types.activity import ActivityType
 from sentry.types.ratelimit import RateLimit, RateLimitCategory
 from sentry.utils import metrics
 from sentry.utils.http import is_mcp_request
+from sentry.utils.locking import UnableToAcquireLock
 
 logger = logging.getLogger(__name__)
 
@@ -153,12 +157,19 @@ class AutofixConflictResponse(TypedDict):
                 "Set when a client can act on the conflict. `scm_integration_required` and "
                 "`repos_not_linked` mean the organization or project must finish Seer setup "
                 "before a new run can start. `run_in_flight` means a step is already running "
-                "for the run in `run_id`, so poll it instead of retrying"
+                "for the run in `run_id`, or a new run was refused because one is already "
+                "running on this issue, so poll it instead of retrying"
             ),
         ]
     ]
     run_id: NotRequired[
-        Annotated[int, ApiDescription("ID of the run in Seer. Set with `run_in_flight`")]
+        Annotated[
+            int | None,
+            ApiDescription(
+                "ID of the run in Seer. Set with `run_in_flight`, null when the running run "
+                "isn't known yet"
+            ),
+        ]
     ]
     sentry_run_id: NotRequired[
         Annotated[
@@ -270,6 +281,29 @@ def _record_user_context_length(request_data: Any) -> None:
         "seer.autofix.user_context.length",
         len(user_context) if isinstance(user_context, str) else 0,
         sample_rate=1.0,  # data should be sparse enough
+    )
+
+
+def _latest_run_in_flight(group: Group) -> SeerRunState | None:
+    try:
+        state = get_autofix_agent_state(group.organization, group.id)
+    except Exception:
+        logger.exception("autofix.new_run.in_flight_check_failed", extra={"group_id": group.id})
+        return None
+    if state is not None and state.status == "processing":
+        return state
+    return None
+
+
+def _new_run_in_flight_response(run_id: int | None, sentry_run_id: str | None) -> Response:
+    return Response(
+        {
+            "detail": "An autofix run is already running for this issue",
+            "code": RUN_IN_FLIGHT_CODE,
+            "run_id": run_id,
+            "sentry_run_id": sentry_run_id,
+        },
+        status=status.HTTP_409_CONFLICT,
     )
 
 
@@ -595,123 +629,153 @@ class GroupAutofixEndpoint(ConditionalGetResponseMixin, FormattableResponseMixin
                             status=status.HTTP_409_CONFLICT,
                         )
 
-                billing_feature: int | None = None
-                if resolved_run_id is not None:
+                with ExitStack() as stack:
+                    if is_autofix_kickoff:
+                        try:
+                            stack.enter_context(
+                                locks.get(
+                                    f"autofix:new-run:{group.id}",
+                                    duration=30,
+                                    name="autofix_new_run",
+                                ).blocking_acquire(initial_delay=0.1, timeout=10)
+                            )
+                        except UnableToAcquireLock:
+                            return _new_run_in_flight_response(None, None)
+
+                        in_flight = _latest_run_in_flight(group)
+                        if in_flight is not None:
+                            in_flight_run = get_seer_run(in_flight.run_id, group.organization)
+                            return _new_run_in_flight_response(
+                                in_flight.run_id,
+                                str(in_flight_run.uuid) if in_flight_run else None,
+                            )
+
+                    billing_feature: int | None = None
+                    if resolved_run_id is not None:
+                        try:
+                            run_state = get_autofix_run_state(group, resolved_run_id)
+                        except SeerPermissionError as e:
+                            if _is_unknown_run_id_error(e):
+                                return Response(status=status.HTTP_404_NOT_FOUND)
+                            raise PermissionDenied(SEER_PERMISSION_DENIED)
+                        billing_feature = get_run_billing_feature(run_state)
+
+                        # A continued run keeps the stopping point it started with, and the
+                        # completion hook acts on it after this step, so gate on it too.
+                        _require_publish_scope(
+                            request,
+                            group,
+                            step,
+                            {
+                                get_run_stopping_point(
+                                    group.organization, resolved_run_id, run_state
+                                )
+                            },
+                        )
+
+                        # Seer accepts a step while one is still processing, and the two
+                        # workers then write to the same run state; a truncating re-run
+                        # even deletes the blocks the live worker is appending to. Refuse
+                        # the step and hand back the run in flight, so a caller that can
+                        # recover silently has the ids to poll.
+                        #
+                        # The code, not the detail text, is what callers branch on: this
+                        # 409 is recoverable, the re-run 409 below is not.
+                        if run_state.status == "processing":
+                            return Response(
+                                {
+                                    "detail": "A step is already running for this autofix run",
+                                    "code": RUN_IN_FLIGHT_CODE,
+                                    "run_id": resolved_run_id,
+                                    "sentry_run_id": resolved_sentry_run_id,
+                                },
+                                status=status.HTTP_409_CONFLICT,
+                            )
+
+                        if is_single_run(run_state):
+                            return Response(
+                                {"detail": SINGLE_RUN_STEP_DETAIL}, status=status.HTTP_409_CONFLICT
+                            )
+
+                        # A truncating re-run would strand a PR/coding agent (they live
+                        # outside the blocks). Refuse it, mirroring the frontend gate.
+                        if data.get("insert_index") is not None and (
+                            run_state.get_created_pull_request_states() or run_state.coding_agents
+                        ):
+                            return Response(
+                                {
+                                    "detail": "Cannot re-run a step after a pull request or coding agent has started"
+                                },
+                                status=status.HTTP_409_CONFLICT,
+                            )
+
+                    # The client can supply referrer. Resolve attribution from the request instead.
+                    if is_autofix_kickoff:
+                        billing_feature = billing.SEER_BILLING_FEATURE_AUTOFIX_HEADLESS
+                        actor = resolve_action_actor(request)
+                        source = resolve_action_source(request)
+                        if actor.actor_type == GroupActorType.SENTRY_APP:
+                            billing_feature = billing.SEER_BILLING_FEATURE_AUTOFIX_INTEGRATIONS
+                        elif source == ActionSource.WEB:
+                            billing_feature = billing.SEER_BILLING_FEATURE_AUTOFIX_WEB
+                        with action_context_scope(
+                            source=source,
+                            actor=actor,
+                        ):
+                            Activity.objects.create_group_activity(
+                                group,
+                                ActivityType.TRIGGER_AUTOFIX,
+                                user_id=(
+                                    actor.actor_id
+                                    if actor.actor_type == GroupActorType.USER
+                                    else None
+                                ),
+                                data={"referrer": referrer.value},
+                                send_notification=False,
+                            )
+
                     try:
-                        run_state = get_autofix_run_state(group, resolved_run_id)
+                        run = trigger_autofix_agent(
+                            group=group,
+                            step=AutofixStep(step),
+                            referrer=referrer,
+                            billing_feature=billing_feature,
+                            stopping_point=(
+                                AutofixStoppingPoint(stopping_point) if stopping_point else None
+                            ),
+                            run_id=resolved_run_id,
+                            user_context=user_context,
+                            insert_index=data.get("insert_index"),
+                            user=acting_user(request.user),
+                            # TRIGGER_AUTOFIX attributes a kickoff, so only steps the
+                            # user continues (or codes directly) carry them as the actor.
+                            actor_user_id=(
+                                acting_user_id(request.user)
+                                if not is_autofix_kickoff or step == AutofixStep.CODE_CHANGES.value
+                                else None
+                            ),
+                        )
+                    except NoSeerQuotaException:
+                        return Response(
+                            {
+                                "detail": "No budget for Seer Autofix.",
+                                "code": SEER_OUT_OF_QUOTA_CODE,
+                            },
+                            status=status.HTTP_402_PAYMENT_REQUIRED,
+                        )
+                    except SeerOutOfCreditsException as e:
+                        return seer_out_of_credits_response(
+                            (
+                                SEER_AUTOFIX_START_OUT_OF_CREDITS_DETAIL
+                                if resolved_run_id is None
+                                else SEER_AUTOFIX_CONTINUE_OUT_OF_CREDITS_DETAIL
+                            ),
+                            e.denial_reason,
+                        )
                     except SeerPermissionError as e:
                         if _is_unknown_run_id_error(e):
                             return Response(status=status.HTTP_404_NOT_FOUND)
                         raise PermissionDenied(SEER_PERMISSION_DENIED)
-                    billing_feature = get_run_billing_feature(run_state)
-
-                    # A continued run keeps the stopping point it started with, and the
-                    # completion hook acts on it after this step, so gate on it too.
-                    _require_publish_scope(
-                        request,
-                        group,
-                        step,
-                        {get_run_stopping_point(group.organization, resolved_run_id, run_state)},
-                    )
-
-                    # Seer accepts a step while one is still processing, and the two
-                    # workers then write to the same run state; a truncating re-run
-                    # even deletes the blocks the live worker is appending to. Refuse
-                    # the step and hand back the run in flight, so a caller that can
-                    # recover silently has the ids to poll.
-                    #
-                    # The code, not the detail text, is what callers branch on: this
-                    # 409 is recoverable, the re-run 409 below is not.
-                    if run_state.status == "processing":
-                        return Response(
-                            {
-                                "detail": "A step is already running for this autofix run",
-                                "code": RUN_IN_FLIGHT_CODE,
-                                "run_id": resolved_run_id,
-                                "sentry_run_id": resolved_sentry_run_id,
-                            },
-                            status=status.HTTP_409_CONFLICT,
-                        )
-
-                    if is_single_run(run_state):
-                        return Response(
-                            {"detail": SINGLE_RUN_STEP_DETAIL}, status=status.HTTP_409_CONFLICT
-                        )
-
-                    # A truncating re-run would strand a PR/coding agent (they live
-                    # outside the blocks). Refuse it, mirroring the frontend gate.
-                    if data.get("insert_index") is not None and (
-                        run_state.get_created_pull_request_states() or run_state.coding_agents
-                    ):
-                        return Response(
-                            {
-                                "detail": "Cannot re-run a step after a pull request or coding agent has started"
-                            },
-                            status=status.HTTP_409_CONFLICT,
-                        )
-
-                # The client can supply referrer. Resolve attribution from the request instead.
-                if is_autofix_kickoff:
-                    billing_feature = billing.SEER_BILLING_FEATURE_AUTOFIX_HEADLESS
-                    actor = resolve_action_actor(request)
-                    source = resolve_action_source(request)
-                    if actor.actor_type == GroupActorType.SENTRY_APP:
-                        billing_feature = billing.SEER_BILLING_FEATURE_AUTOFIX_INTEGRATIONS
-                    elif source == ActionSource.WEB:
-                        billing_feature = billing.SEER_BILLING_FEATURE_AUTOFIX_WEB
-                    with action_context_scope(
-                        source=source,
-                        actor=actor,
-                    ):
-                        Activity.objects.create_group_activity(
-                            group,
-                            ActivityType.TRIGGER_AUTOFIX,
-                            user_id=(
-                                actor.actor_id if actor.actor_type == GroupActorType.USER else None
-                            ),
-                            data={"referrer": referrer.value},
-                            send_notification=False,
-                        )
-
-                try:
-                    run = trigger_autofix_agent(
-                        group=group,
-                        step=AutofixStep(step),
-                        referrer=referrer,
-                        billing_feature=billing_feature,
-                        stopping_point=(
-                            AutofixStoppingPoint(stopping_point) if stopping_point else None
-                        ),
-                        run_id=resolved_run_id,
-                        user_context=user_context,
-                        insert_index=data.get("insert_index"),
-                        user=acting_user(request.user),
-                        # TRIGGER_AUTOFIX attributes a kickoff, so only steps the
-                        # user continues (or codes directly) carry them as the actor.
-                        actor_user_id=(
-                            acting_user_id(request.user)
-                            if not is_autofix_kickoff or step == AutofixStep.CODE_CHANGES.value
-                            else None
-                        ),
-                    )
-                except NoSeerQuotaException:
-                    return Response(
-                        {"detail": "No budget for Seer Autofix.", "code": SEER_OUT_OF_QUOTA_CODE},
-                        status=status.HTTP_402_PAYMENT_REQUIRED,
-                    )
-                except SeerOutOfCreditsException as e:
-                    return seer_out_of_credits_response(
-                        (
-                            SEER_AUTOFIX_START_OUT_OF_CREDITS_DETAIL
-                            if resolved_run_id is None
-                            else SEER_AUTOFIX_CONTINUE_OUT_OF_CREDITS_DETAIL
-                        ),
-                        e.denial_reason,
-                    )
-                except SeerPermissionError as e:
-                    if _is_unknown_run_id_error(e):
-                        return Response(status=status.HTTP_404_NOT_FOUND)
-                    raise PermissionDenied(SEER_PERMISSION_DENIED)
 
                 run_id = run.seer_run_state_id
                 if is_single_run_record(run):
