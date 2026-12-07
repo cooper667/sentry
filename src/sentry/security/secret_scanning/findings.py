@@ -35,7 +35,14 @@ REFERENCE_PREFIX = "partner:"
 
 _LEGACY_USER_TOKEN = re.compile(r"[0-9a-f]{64}")
 
-_RESOLVED_OUTCOMES = (PartnerFindingOutcome.REVOKED, PartnerFindingOutcome.ALREADY_INACTIVE)
+# Nothing more is owed for these. An unrecognized token isn't a Sentry token.
+_RESOLVED_OUTCOMES = (
+    PartnerFindingOutcome.REVOKED,
+    PartnerFindingOutcome.ALREADY_INACTIVE,
+    PartnerFindingOutcome.UNRECOGNIZED,
+)
+
+MAX_FINDINGS = 100
 
 STALE_PENDING = timedelta(minutes=10)
 STALE_PROCESSING = timedelta(hours=1)
@@ -61,7 +68,7 @@ class ParsedFinding:
     source: str
 
 
-def parse_findings(payload: bytes, *, max_findings: int) -> list[ParsedFinding]:
+def parse_findings(payload: bytes) -> list[ParsedFinding]:
     """
     Parse a partner delivery, a JSON array of {id, token, url, source}, into
     findings that hold only the token's type and hashes. Raises InvalidPayload.
@@ -72,8 +79,8 @@ def parse_findings(payload: bytes, *, max_findings: int) -> list[ParsedFinding]:
         raise InvalidPayload("Body is not JSON") from e
     if not isinstance(items, list):
         raise InvalidPayload("Body is not a JSON array")
-    if len(items) > max_findings:
-        raise TooManyFindings(f"At most {max_findings} findings per request")
+    if len(items) > MAX_FINDINGS:
+        raise TooManyFindings(f"At most {MAX_FINDINGS} findings per request")
     return [_parse_finding(item) for item in items]
 
 
@@ -144,17 +151,17 @@ def save_findings(partner: str, findings: Sequence[ParsedFinding]) -> list[int]:
 
 def process_findings(finding_ids: Sequence[int]) -> None:
     """
-    Revoke the token of each pending finding, record the outcome, then notify
-    the owners of what was revoked. A finding that fails goes back to pending
-    for the sweeper to retry.
+    Revoke the token of each pending finding and record the outcome. A finding
+    that fails goes back to pending for the sweeper to retry. Notices are left
+    to the sweeper, so an organization with many exposed tokens gets one email
+    rather than one per token.
     """
-    references: set[str] = set()
     for finding_id in finding_ids:
         finding = _claim(finding_id)
         if finding is None:
             continue
         try:
-            outcome, reference = _process(finding)
+            outcome = _process(finding)
         except Exception:
             ExposedTokenPartnerFinding.objects.filter(
                 id=finding.id, status=PartnerFindingStatus.PROCESSING
@@ -164,14 +171,10 @@ def process_findings(finding_ids: Sequence[int]) -> None:
             )
             continue
         _finish(finding, outcome)
-        if reference is not None:
-            references.add(reference)
         metrics.incr(
             "secret_scanning.partner.findings",
             tags={"partner": finding.partner, "outcome": outcome},
         )
-    for reference in sorted(references):
-        send_exposed_token_notices(reference, dry_run=False, found_by_partner=True)
 
 
 def _claim(finding_id: int) -> ExposedTokenPartnerFinding | None:
@@ -185,12 +188,9 @@ def _claim(finding_id: int) -> ExposedTokenPartnerFinding | None:
     return ExposedTokenPartnerFinding.objects.get(id=finding_id)
 
 
-def _process(finding: ExposedTokenPartnerFinding) -> tuple[PartnerFindingOutcome, str | None]:
+def _process(finding: ExposedTokenPartnerFinding) -> PartnerFindingOutcome:
     if finding.token_type == UNRECOGNIZED_TOKEN_TYPE:
-        return PartnerFindingOutcome.UNRECOGNIZED, None
-    config = PARTNERS.get(finding.partner)
-    if config is None or not config.revoke:
-        return PartnerFindingOutcome.NOT_REVOKED, None
+        return PartnerFindingOutcome.UNRECOGNIZED
 
     reference = f"{REFERENCE_PREFIX}{finding.partner}:{timezone.now().date().isoformat()}"
     (result,) = revoke_exposed_tokens(
@@ -207,21 +207,18 @@ def _process(finding: ExposedTokenPartnerFinding) -> tuple[PartnerFindingOutcome
         # Revoking a personal token deletes it, so a later report of the same
         # token finds nothing.
         outcome = PartnerFindingOutcome.ALREADY_INACTIVE
-    return outcome, reference
+    return outcome
 
 
 def _finish(finding: ExposedTokenPartnerFinding, outcome: PartnerFindingOutcome) -> None:
     now = timezone.now()
-    config = PARTNERS.get(finding.partner)
-    owes_follow_up = config is not None and config.track_deadline
-    resolved = outcome in _RESOLVED_OUTCOMES or not owes_follow_up
     ExposedTokenPartnerFinding.objects.filter(
         id=finding.id, status=PartnerFindingStatus.PROCESSING
     ).update(
         status=PartnerFindingStatus.PROCESSED,
         outcome=outcome,
         processed_at=now,
-        resolved_at=now if resolved else None,
+        resolved_at=now if outcome in _RESOLVED_OUTCOMES else None,
     )
 
 
@@ -244,7 +241,8 @@ def stale_finding_ids(now: datetime) -> list[int]:
 
 def send_pending_notices() -> None:
     """
-    Send the partner notices that a failed run left pending.
+    Send the partner notices still pending, one per organization or user for
+    each day's reference.
     """
     references = (
         ExposedTokenRevocation.objects.filter(
@@ -261,14 +259,12 @@ def send_pending_notices() -> None:
 
 def report_overdue_findings(now: datetime) -> dict[str, Counter[str]]:
     """
-    Count, by outcome, each deadline-tracking partner's findings that are older
+    Count, by outcome, each partner's findings that are older
     than the report age and still unresolved, and log their finding ids.
     """
     cutoff = now - timedelta(days=options.get("secret-scanning.partners.deadline-report-days"))
     report: dict[str, Counter[str]] = {}
-    for slug, config in sorted(PARTNERS.items()):
-        if not config.track_deadline:
-            continue
+    for slug in sorted(PARTNERS):
         overdue = list(
             ExposedTokenPartnerFinding.objects.filter(
                 partner=slug, received_at__lt=cutoff, resolved_at__isnull=True

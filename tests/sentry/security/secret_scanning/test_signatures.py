@@ -3,6 +3,7 @@ import responses
 from django.core.cache import cache
 
 from sentry.security.secret_scanning.signatures import (
+    KeysUnavailable,
     SignatureVerificationError,
     verify_partner_signature,
 )
@@ -95,8 +96,22 @@ class VerifyPartnerSignatureTest(TestCase):
         assert len(responses.calls) == 2
 
     @responses.activate
-    def test_key_list_fetch_failure_rejects(self) -> None:
+    def test_key_list_fetch_failure_is_retryable(self) -> None:
         responses.add(responses.GET, KEYS_URL, status=500)
 
-        with pytest.raises(SignatureVerificationError):
+        with pytest.raises(KeysUnavailable):
             self.verify(self.key.sign(PAYLOAD), self.key.key_id)
+
+    @responses.activate
+    def test_failed_refetch_keeps_cached_keys(self) -> None:
+        with freeze_time("2024-03-01 12:00:00") as frozen:
+            publish_keys(KEYS_URL, self.key.entry())
+            self.verify(self.key.sign(PAYLOAD), self.key.key_id)
+            responses.replace(responses.GET, KEYS_URL, status=500)
+            frozen.shift(61)
+
+            with pytest.raises(SignatureVerificationError):
+                self.verify(self.key.sign(PAYLOAD), "0" * 64)
+            self.verify(self.key.sign(PAYLOAD), self.key.key_id)
+
+        assert len(responses.calls) == 2

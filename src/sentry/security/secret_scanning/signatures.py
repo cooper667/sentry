@@ -24,11 +24,16 @@ class SignatureVerificationError(Exception):
     pass
 
 
+class KeysUnavailable(Exception):
+    """The partner's key list couldn't be fetched, so the request should be retried."""
+
+
 def verify_partner_signature(payload: bytes, signature: str, key_id: str, keys_url: str) -> None:
     """
     Check that `signature`, a base64 DER ECDSA P-256 SHA-256 signature over
     `payload`, was made with the key that `keys_url` lists under `key_id`.
-    Raises SignatureVerificationError.
+    Raises SignatureVerificationError, or KeysUnavailable when the key list
+    can't be fetched.
     """
     if not payload or not signature or not key_id:
         raise SignatureVerificationError("Missing payload, signature, or key id")
@@ -47,8 +52,13 @@ def _public_key(keys_url: str, key_id: str) -> ec.EllipticCurvePublicKey | None:
     if (keys is None or key_id not in keys) and cache.add(
         f"{cache_key}:refetch", True, REFETCH_THROTTLE_SECONDS
     ):
-        keys = _fetch_keys(keys_url)
-        cache.set(cache_key, keys, KEYS_CACHE_SECONDS)
+        fetched = _fetch_keys(keys_url)
+        if fetched is None:
+            if keys is None:
+                raise KeysUnavailable
+        else:
+            keys = fetched
+            cache.set(cache_key, keys, KEYS_CACHE_SECONDS)
     pem = (keys or {}).get(key_id)
     if pem is None:
         return None
@@ -60,10 +70,10 @@ def _keys_cache_key(keys_url: str) -> str:
     return "secret-scanning:partner-keys:" + hashlib.sha256(keys_url.encode()).hexdigest()
 
 
-def _fetch_keys(keys_url: str) -> dict[str, str]:
+def _fetch_keys(keys_url: str) -> dict[str, str] | None:
     """
     Fetch the partner's keys, keeping only P-256 keys whose identifier is the
-    sha256 of their DER SubjectPublicKeyInfo.
+    sha256 of their DER SubjectPublicKeyInfo. Returns None if the fetch fails.
     """
     try:
         response = safe_urlopen(keys_url, timeout=FETCH_TIMEOUT_SECONDS)
@@ -71,7 +81,7 @@ def _fetch_keys(keys_url: str) -> dict[str, str]:
         entries = response.json().get("public_keys")
     except (RequestException, ValueError, AttributeError):
         logger.warning("secret_scanning.partner.keys-fetch-failure", extra={"url": keys_url})
-        return {}
+        return None
 
     keys: dict[str, str] = {}
     for entry in entries if isinstance(entries, list) else []:

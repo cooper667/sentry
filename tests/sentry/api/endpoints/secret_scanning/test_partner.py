@@ -1,4 +1,3 @@
-import dataclasses
 import logging
 from unittest.mock import patch
 
@@ -24,6 +23,8 @@ from sentry.security.models.exposedtokenpartnerfinding import (
     PartnerFindingOutcome,
     PartnerFindingStatus,
 )
+from sentry.security.secret_scanning import findings
+from sentry.security.secret_scanning.findings import MAX_FINDINGS
 from sentry.security.secret_scanning.partners import PARTNERS
 from sentry.silo.base import SiloMode
 from sentry.testutils.cases import TestCase
@@ -131,6 +132,7 @@ class SecretScanningPartnerEndpointTest(TestCase):
         self._caplog.set_level(logging.DEBUG)
         with self.tasks(), outbox_runner():
             response = self.post(self.body(plaintext))
+            findings.send_pending_notices()
 
         assert response.status_code == 202
         token.refresh_from_db()
@@ -167,8 +169,11 @@ class SecretScanningPartnerEndpointTest(TestCase):
 
         with self.tasks(), outbox_runner():
             assert self.post(body).status_code == 202
+            findings.send_pending_notices()
         with patch(QUEUE) as queue:
             assert self.post(body).status_code == 202
+        with self.tasks():
+            findings.send_pending_notices()
 
         assert ExposedTokenPartnerFinding.objects.count() == 1
         queue.delay.assert_not_called()
@@ -206,28 +211,22 @@ class SecretScanningPartnerEndpointTest(TestCase):
             assert self.post(body).status_code == 202
 
         rows = ExposedTokenPartnerFinding.objects.order_by("finding_id")
-        assert [(r.finding_id, r.token_type, r.outcome, r.resolved_at) for r in rows] == [
-            ("a", "unrecognized", PartnerFindingOutcome.UNRECOGNIZED, None),
-            ("b", "sntrya_", PartnerFindingOutcome.SKIPPED_UNSUPPORTED, None),
-            ("c", "sntrys_", PartnerFindingOutcome.NOT_FOUND, None),
+        assert [(r.finding_id, r.token_type, r.outcome, r.resolved_at is None) for r in rows] == [
+            # Not a Sentry token, so nothing is owed for it.
+            ("a", "unrecognized", PartnerFindingOutcome.UNRECOGNIZED, False),
+            ("b", "sntrya_", PartnerFindingOutcome.SKIPPED_UNSUPPORTED, True),
+            ("c", "sntrys_", PartnerFindingOutcome.NOT_FOUND, True),
         ]
         assert not mail.outbox
 
     @responses.activate
-    def test_partner_response_body_hook(self) -> None:
-        publish_keys(CONFIG.keys_url, self.key.entry())
-        with_body = dataclasses.replace(
-            CONFIG,
-            response_body=lambda findings: [
-                {"id": f.finding_id, "type": f.token_type} for f in findings
-            ],
-        )
+    def test_unavailable_when_keys_cannot_be_fetched(self) -> None:
+        responses.add(responses.GET, CONFIG.keys_url, status=500)
 
-        with patch.dict(PARTNERS, {"truffle": with_body}), patch(QUEUE):
-            response = self.post(self.body("sntrys_abc"))
+        with patch(QUEUE) as queue:
+            assert self.post(self.body("sntrys_abc")).status_code == 503
 
-        assert response.status_code == 202
-        assert orjson.loads(response.content) == [{"id": "finding-1", "type": "sntrys_"}]
+        queue.delay.assert_not_called()
 
     @responses.activate
     def test_rejects_missing_or_bad_signature(self) -> None:
@@ -305,7 +304,7 @@ class SecretScanningPartnerEndpointTest(TestCase):
     def test_rejects_too_many_findings(self) -> None:
         publish_keys(CONFIG.keys_url, self.key.entry())
         body = orjson.dumps(
-            [{"id": str(i), "token": "sntrys_abc"} for i in range(CONFIG.max_findings + 1)]
+            [{"id": str(i), "token": "sntrys_abc"} for i in range(MAX_FINDINGS + 1)]
         )
 
         assert self.post(body).status_code == 413

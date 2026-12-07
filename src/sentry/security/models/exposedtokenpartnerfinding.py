@@ -23,8 +23,6 @@ class PartnerFindingOutcome(models.TextChoices):
     SKIPPED_UNSUPPORTED = "skipped_unsupported"
     # Not shaped like any Sentry token.
     UNRECOGNIZED = "unrecognized"
-    # The partner is configured to report only, without revocation.
-    NOT_REVOKED = "not_revoked"
 
 
 @control_silo_model
@@ -35,7 +33,8 @@ class ExposedTokenPartnerFinding(Model):
     stored, never the token.
 
     `resolved_at` is set once nothing more is owed for the finding: when it was
-    revoked or already inactive, or when the partner was told that it can't be.
+    revoked, already inactive or not a Sentry token, or when the partner was told
+    that it can't be revoked.
     """
 
     __relocation_scope__ = RelocationScope.Excluded

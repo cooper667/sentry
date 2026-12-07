@@ -1,7 +1,6 @@
 import logging
 from typing import override
 
-import orjson
 import sentry_sdk
 from django.core.exceptions import RequestDataTooBig
 from django.db import DatabaseError
@@ -22,6 +21,7 @@ from sentry.security.secret_scanning.findings import (
 )
 from sentry.security.secret_scanning.partners import PARTNERS, PartnerConfig
 from sentry.security.secret_scanning.signatures import (
+    KeysUnavailable,
     SignatureVerificationError,
     verify_partner_signature,
 )
@@ -80,6 +80,8 @@ class SecretScanningPartnerEndpoint(View):
             verify_partner_signature(payload, signature, key_id, config.keys_url)
         except SignatureVerificationError:
             return HttpResponse(status=401)
+        except KeysUnavailable:
+            return HttpResponse(status=503)
 
         # Counted after verification, so unsigned requests can't use up the budget.
         if ratelimits.backend.is_limited(
@@ -90,7 +92,7 @@ class SecretScanningPartnerEndpoint(View):
             return HttpResponse(status=503)
 
         try:
-            findings = parse_findings(payload, max_findings=config.max_findings)
+            findings = parse_findings(payload)
         except TooManyFindings:
             return HttpResponse(status=413)
         except InvalidPayload:
@@ -117,13 +119,7 @@ class SecretScanningPartnerEndpoint(View):
                     exc_info=True,
                 )
 
-        if config.response_body is None:
-            return HttpResponse(status=202)
-        return HttpResponse(
-            orjson.dumps(config.response_body(findings)),
-            status=202,
-            content_type="application/json",
-        )
+        return HttpResponse(status=202)
 
 
 def _scrub_event(event: Event, hint: Hint) -> Event:

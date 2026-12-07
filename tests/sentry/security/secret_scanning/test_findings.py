@@ -1,7 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
-import pytest
 from django.core import mail
 
 from sentry.security.models.exposedtokenpartnerfinding import (
@@ -14,7 +13,6 @@ from sentry.security.models.exposedtokenrevocation import (
     ExposedTokenRevocation,
 )
 from sentry.security.secret_scanning import findings
-from sentry.security.secret_scanning.partners import PARTNERS, PartnerConfig
 from sentry.security.secret_scanning.tasks import requeue_stale_partner_findings
 from sentry.testutils.cases import TestCase
 from sentry.testutils.helpers.datetime import freeze_time
@@ -75,7 +73,9 @@ class PartnerFindingsTest(TestCase):
         record = ExposedTokenRevocation.objects.get()
         assert record.reference == "partner:truffle:2024-03-01"
         assert record.source == "github https://example.com/repo"
-        assert record.notification_status == ExposedTokenNotificationStatus.SENT
+        # Notices wait for the sweeper.
+        assert record.notification_status == ExposedTokenNotificationStatus.PENDING
+        assert not mail.outbox
 
     def test_failed_finding_goes_back_to_pending(self) -> None:
         finding = self.create_finding()
@@ -97,26 +97,6 @@ class PartnerFindingsTest(TestCase):
             findings.process_findings([finding.id])
 
         revoke.assert_not_called()
-
-    def test_report_only_partner_records_without_revoking(self) -> None:
-        plaintext = self.create_org_token()
-        finding = self.create_finding(token=plaintext)
-        report_only = PartnerConfig(
-            slug="truffle",
-            header_prefix="Truffle",
-            keys_url="https://partner.example.com/keys",
-            revoke=False,
-            track_deadline=False,
-            enabled_option="secret-scanning.partners.truffle.enabled",
-        )
-
-        with patch.dict(PARTNERS, {"truffle": report_only}):
-            findings.process_findings([finding.id])
-
-        finding.refresh_from_db()
-        assert finding.outcome == PartnerFindingOutcome.NOT_REVOKED
-        assert finding.resolved_at == NOW
-        assert not ExposedTokenRevocation.objects.exists()
 
     def test_sweeper_requeues_stale_findings_and_pending_notices(self) -> None:
         fresh = self.create_finding("fresh", received_at=NOW - timedelta(minutes=5))
@@ -146,20 +126,16 @@ class PartnerFindingsTest(TestCase):
         assert fresh.status == PartnerFindingStatus.PENDING
         assert running.status == PartnerFindingStatus.PROCESSING
 
-    def test_pending_partner_notices_are_resent(self) -> None:
-        finding = self.create_finding(token=self.create_org_token())
-        with (
-            patch(
-                "sentry.security.secret_scanning.findings.send_exposed_token_notices",
-                side_effect=RuntimeError("mail down"),
-            ),
-            outbox_runner(),
-            pytest.raises(RuntimeError),
-        ):
-            findings.process_findings([finding.id])
+    def test_one_notice_per_organization_for_tokens_reported_separately(self) -> None:
+        first = self.create_finding("finding-1", token=self.create_org_token())
+        second = self.create_finding("finding-2", token=self.create_org_token())
+        with outbox_runner():
+            findings.process_findings([first.id])
+            findings.process_findings([second.id])
         assert not mail.outbox
 
         with self.tasks():
+            findings.send_pending_notices()
             findings.send_pending_notices()
 
         assert [m.to for m in mail.outbox] == [["owner@example.com"]]
