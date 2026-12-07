@@ -1,3 +1,4 @@
+import hashlib
 import logging
 from unittest.mock import patch
 
@@ -238,8 +239,10 @@ class SecretScanningPartnerEndpointTest(TestCase):
         with patch(QUEUE) as queue:
             assert self.post(body, signature="").status_code == 401
             assert self.post(body, signature=self.key.sign(b"[]")).status_code == 401
+            # The key list was fetched this minute, so an unlisted key can't be
+            # checked again yet.
             assert (
-                self.post(body, signature=other.sign(body), key_id=other.key_id).status_code == 401
+                self.post(body, signature=other.sign(body), key_id=other.key_id).status_code == 503
             )
 
         queue.delay.assert_not_called()
@@ -296,7 +299,7 @@ class SecretScanningPartnerEndpointTest(TestCase):
             assert self.post(body).status_code == 400, body
 
     @responses.activate
-    def test_skips_malformed_findings_and_saves_the_rest(self) -> None:
+    def test_keeps_findings_with_a_usable_token(self) -> None:
         publish_keys(CONFIG.keys_url, self.key.entry())
         body = orjson.dumps(
             [
@@ -311,9 +314,12 @@ class SecretScanningPartnerEndpointTest(TestCase):
         with patch(QUEUE):
             assert self.post(body).status_code == 202
 
-        assert list(ExposedTokenPartnerFinding.objects.values_list("finding_id", flat=True)) == [
-            "good"
-        ]
+        finding_ids = set(ExposedTokenPartnerFinding.objects.values_list("finding_id", flat=True))
+        token_id = "token:" + hash_token("sntrys_abc")
+        long_id = "sha256:" + hashlib.sha256(("x" * 257).encode()).hexdigest()
+        # The empty token is dropped. The rest keep a stable id and lose bad fields.
+        assert finding_ids == {token_id, long_id, "bad-url", "good"}
+        assert ExposedTokenPartnerFinding.objects.get(finding_id="bad-url").url == ""
 
     @responses.activate
     def test_queues_findings_in_batches(self) -> None:
@@ -337,6 +343,12 @@ class SecretScanningPartnerEndpointTest(TestCase):
 
     def test_rejects_oversized_body(self) -> None:
         assert self.post(b"[" + b" " * 1024 * 1024 + b"]").status_code == 413
+
+    def test_rejects_oversized_body_without_content_length(self) -> None:
+        with patch("django.http.request.HttpRequest.body", b"[" + b" " * 1024 * 1024 + b"]"):
+            response = self.post(b"[]", CONTENT_LENGTH="")
+
+        assert response.status_code == 413
 
     def test_unknown_partner_is_not_found(self) -> None:
         path = reverse("sentry-api-0-secret-scanning-partner", args=["nobody"])

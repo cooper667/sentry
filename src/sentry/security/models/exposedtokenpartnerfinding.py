@@ -23,6 +23,8 @@ class PartnerFindingOutcome(models.TextChoices):
     SKIPPED_UNSUPPORTED = "skipped_unsupported"
     # Not shaped like any Sentry token.
     UNRECOGNIZED = "unrecognized"
+    # Processing failed every time it was tried.
+    FAILED = "failed"
 
 
 @control_silo_model
@@ -52,6 +54,7 @@ class ExposedTokenPartnerFinding(Model):
         default=PartnerFindingStatus.PENDING,
     )
     outcome = models.CharField(max_length=32, choices=PartnerFindingOutcome.choices, null=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
     received_at = models.DateTimeField(default=timezone.now)
     # When processing last started, then when it finished.
     processed_at = models.DateTimeField(null=True)

@@ -69,6 +69,8 @@ class SecretScanningPartnerEndpoint(View):
             if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_BODY_BYTES:
                 return HttpResponse(status=413)
             payload = request.body
+            if len(payload) > MAX_BODY_BYTES:
+                return HttpResponse(status=413)
         except ValueError:
             return HttpResponse(status=400)
         except RequestDataTooBig:

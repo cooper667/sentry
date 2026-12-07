@@ -79,6 +79,21 @@ class PartnerFindingsTest(TestCase):
         assert finding.status == PartnerFindingStatus.PENDING
         assert finding.outcome is None
 
+    def test_finding_that_keeps_failing_is_recorded_as_failed(self) -> None:
+        finding = self.create_exposed_token_partner_finding(attempts=findings.MAX_ATTEMPTS - 1)
+
+        with patch(
+            "sentry.security.secret_scanning.findings.revoke_exposed_tokens",
+            side_effect=RuntimeError("boom"),
+        ):
+            findings.process_findings([finding.id])
+
+        finding.refresh_from_db()
+        assert finding.status == PartnerFindingStatus.PROCESSED
+        assert finding.outcome == PartnerFindingOutcome.FAILED
+        assert finding.attempts == findings.MAX_ATTEMPTS
+        assert finding.resolved_at is None
+
     def test_processed_finding_is_not_processed_again(self) -> None:
         finding = self.create_exposed_token_partner_finding(status=PartnerFindingStatus.PROCESSED)
 
@@ -126,6 +141,18 @@ class PartnerFindingsTest(TestCase):
 
         assert [m.to for m in mail.outbox] == [["owner@example.com"]]
         assert "found in a public location" in str(mail.outbox[0].body)
+
+    def test_sweeper_leaves_old_pending_notices_for_a_manual_resend(self) -> None:
+        finding = self.create_org_token_finding()
+        with outbox_runner():
+            findings.process_findings([finding.id])
+
+        with self.tasks():
+            findings.send_pending_notices(NOW + timedelta(hours=2))
+        assert not mail.outbox
+        with self.tasks():
+            findings.send_pending_notices(NOW + timedelta(minutes=30))
+        assert [m.to for m in mail.outbox] == [["owner@example.com"]]
 
     def test_notices_with_no_recipients_are_retried_for_recent_days(self) -> None:
         finding = self.create_org_token_finding()
@@ -255,7 +282,8 @@ class PartnerFindingsTest(TestCase):
             finding_id="ancient", received_at=NOW - timedelta(days=366)
         )
 
-        assert findings.delete_old_findings(NOW) == 2
+        with patch.object(findings, "CLEANUP_BATCH_SIZE", 1):
+            assert findings.delete_old_findings(NOW) == 2
 
         assert sorted(ExposedTokenPartnerFinding.objects.values_list("finding_id", flat=True)) == [
             "recent",

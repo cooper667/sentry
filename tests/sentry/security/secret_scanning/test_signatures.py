@@ -73,15 +73,22 @@ class VerifyPartnerSignatureTest(TestCase):
 
     @responses.activate
     def test_unknown_key_refetches_at_most_once_a_minute(self) -> None:
-        with freeze_time("2024-03-01 12:00:00"):
+        with freeze_time("2024-03-01 12:00:00") as frozen:
             publish_keys(KEYS_URL, self.key.entry())
             self.verify(self.key.sign(PAYLOAD), self.key.key_id)
+            frozen.shift(61)
 
+            # A fresh key list without the key: rejected.
+            with pytest.raises(SignatureVerificationError):
+                self.verify(self.key.sign(PAYLOAD), "0" * 64)
+            # Throttled, so it can't be checked yet: retryable.
             for _ in range(3):
-                with pytest.raises(SignatureVerificationError):
+                with pytest.raises(KeysUnavailable):
                     self.verify(self.key.sign(PAYLOAD), "0" * 64)
+            # Known keys still verify while throttled.
+            self.verify(self.key.sign(PAYLOAD), self.key.key_id)
 
-        assert len(responses.calls) == 1
+        assert len(responses.calls) == 2
 
     @responses.activate
     def test_rotated_key_is_picked_up_once_the_throttle_passes(self) -> None:
@@ -115,7 +122,7 @@ class VerifyPartnerSignatureTest(TestCase):
             responses.replace(responses.GET, KEYS_URL, status=500)
             frozen.shift(61)
 
-            with pytest.raises(SignatureVerificationError):
+            with pytest.raises(KeysUnavailable):
                 self.verify(self.key.sign(PAYLOAD), "0" * 64)
             self.verify(self.key.sign(PAYLOAD), self.key.key_id)
 

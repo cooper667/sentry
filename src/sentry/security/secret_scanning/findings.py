@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import re
 from collections import Counter
@@ -6,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import orjson
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 from django.utils import timezone
 
 from sentry import options
@@ -49,6 +50,8 @@ TASK_BATCH_SIZE = 10
 
 STALE_PENDING = timedelta(minutes=10)
 STALE_PROCESSING = timedelta(hours=1)
+# A finding that fails this many times is recorded as failed instead of retried.
+MAX_ATTEMPTS = 10
 SWEEP_LIMIT = 1000
 RETENTION = timedelta(days=90)
 # Unresolved findings are kept longer, but not forever.
@@ -56,9 +59,14 @@ UNRESOLVED_RETENTION = timedelta(days=365)
 # Not-found findings are rechecked daily for this long, since a legacy personal
 # token only becomes matchable once its hash is backfilled.
 NOT_FOUND_RECHECK = timedelta(days=30)
-# Partner notices that couldn't be sent are retried for this long.
-NOTICE_RETRY = timedelta(days=7)
+# Pending partner notices are sent by the sweeper for this long. A notice that
+# fails to queue partway through goes back to pending, so a short window bounds
+# repeats to owners queued before the failure. Later, resend it by hand.
+NOTICE_SEND_WINDOW = timedelta(hours=1)
+# Notices with no recipients are retried for this long, in case an owner is added.
+NO_RECIPIENTS_RETRY = timedelta(days=7)
 CLEANUP_BATCH_SIZE = 1000
+CLEANUP_MAX_BATCHES = 50
 REPORT_FINDING_IDS = 100
 
 
@@ -106,24 +114,31 @@ def parse_findings(payload: bytes) -> list[ParsedFinding]:
 def _parse_finding(item: object) -> ParsedFinding:
     if not isinstance(item, dict):
         raise InvalidPayload("Finding is not an object")
-    finding_id, token = item.get("id"), item.get("token")
-    url, source = item.get("url") or "", item.get("source") or ""
-    if not isinstance(finding_id, str) or not finding_id:
-        raise InvalidPayload("Finding has no id")
-    if len(finding_id) > FINDING_ID_MAX_LENGTH:
-        raise InvalidPayload("Finding id is too long")
+    token = item.get("token")
     if not isinstance(token, str) or not token.strip():
         raise InvalidPayload("Finding has no token")
-    if not isinstance(url, str) or not isinstance(source, str):
-        raise InvalidPayload("Finding url and source must be strings")
     token_type, hashes = _classify(token)
+    # Anything else that's off is fixed up rather than dropping a live token.
+    url, source = item.get("url"), item.get("source")
     return ParsedFinding(
-        finding_id=finding_id,
+        finding_id=_finding_id(item.get("id"), hashes),
         token_type=token_type,
         hashes=hashes,
-        url=url[:URL_MAX_LENGTH],
-        source=source[:SOURCE_MAX_LENGTH],
+        url=url[:URL_MAX_LENGTH] if isinstance(url, str) else "",
+        source=source[:SOURCE_MAX_LENGTH] if isinstance(source, str) else "",
     )
+
+
+def _finding_id(finding_id: object, hashes: frozenset[str]) -> str:
+    """
+    The partner's id, or a stable stand-in when it's missing or too long, so
+    retries still dedupe.
+    """
+    if isinstance(finding_id, str) and 0 < len(finding_id) <= FINDING_ID_MAX_LENGTH:
+        return finding_id
+    if isinstance(finding_id, str) and finding_id:
+        return "sha256:" + hashlib.sha256(finding_id.encode()).hexdigest()
+    return "token:" + min(hashes)
 
 
 def _classify(token: str) -> tuple[str, frozenset[str]]:
@@ -182,13 +197,15 @@ def process_findings(finding_ids: Sequence[int]) -> None:
         try:
             outcome = _process(finding)
         except Exception:
-            ExposedTokenPartnerFinding.objects.filter(
-                id=finding.id, status=PartnerFindingStatus.PROCESSING
-            ).update(status=PartnerFindingStatus.PENDING)
             logger.exception(
                 "secret_scanning.partner.finding-failure", extra={"finding": finding.id}
             )
-            continue
+            if finding.attempts < MAX_ATTEMPTS:
+                ExposedTokenPartnerFinding.objects.filter(
+                    id=finding.id, status=PartnerFindingStatus.PROCESSING
+                ).update(status=PartnerFindingStatus.PENDING)
+                continue
+            outcome = PartnerFindingOutcome.FAILED
         _finish(finding, outcome)
         metrics.incr(
             "secret_scanning.partner.findings",
@@ -201,7 +218,11 @@ def _claim(finding_id: int) -> ExposedTokenPartnerFinding | None:
     # would find a deleted personal token gone and record it as not found.
     claimed = ExposedTokenPartnerFinding.objects.filter(
         id=finding_id, status=PartnerFindingStatus.PENDING
-    ).update(status=PartnerFindingStatus.PROCESSING, processed_at=timezone.now())
+    ).update(
+        status=PartnerFindingStatus.PROCESSING,
+        processed_at=timezone.now(),
+        attempts=F("attempts") + 1,
+    )
     if not claimed:
         return None
     return ExposedTokenPartnerFinding.objects.get(id=finding_id)
@@ -260,10 +281,15 @@ def stale_finding_ids(now: datetime) -> list[int]:
 
 def send_pending_notices(now: datetime) -> None:
     """
-    Send partner notices still pending from recent days, one per organization or
+    Send recent partner notices that are still pending, one per organization or
     user for each day's reference.
     """
-    for reference in unnotified_references(PARTNER_REFERENCE_PREFIX, now - NOTICE_RETRY):
+    references = unnotified_references(
+        PARTNER_REFERENCE_PREFIX,
+        pending_since=now - NOTICE_SEND_WINDOW,
+        no_recipients_since=now - NO_RECIPIENTS_RETRY,
+    )
+    for reference in references:
         send_exposed_token_notices(reference, dry_run=False)
 
 
@@ -343,14 +369,18 @@ def report_overdue_findings(now: datetime) -> dict[str, Counter[str]]:
 def delete_old_findings(now: datetime) -> int:
     """
     Delete findings resolved long ago, and unresolved ones received even longer
-    ago, a batch at a time.
+    ago, in batches.
     """
-    ids = list(
-        ExposedTokenPartnerFinding.objects.filter(
-            Q(resolved_at__lt=now - RETENTION) | Q(received_at__lt=now - UNRESOLVED_RETENTION)
+    old = Q(resolved_at__lt=now - RETENTION) | Q(received_at__lt=now - UNRESOLVED_RETENTION)
+    total = 0
+    for _ in range(CLEANUP_MAX_BATCHES):
+        ids = list(
+            ExposedTokenPartnerFinding.objects.filter(old)
+            .order_by("id")
+            .values_list("id", flat=True)[:CLEANUP_BATCH_SIZE]
         )
-        .order_by("id")
-        .values_list("id", flat=True)[:CLEANUP_BATCH_SIZE]
-    )
-    deleted, _ = ExposedTokenPartnerFinding.objects.filter(id__in=ids).delete()
-    return deleted
+        if not ids:
+            break
+        deleted, _ = ExposedTokenPartnerFinding.objects.filter(id__in=ids).delete()
+        total += deleted
+    return total

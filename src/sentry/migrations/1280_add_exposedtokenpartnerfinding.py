@@ -50,6 +50,7 @@ class Migration(CheckedMigration):
                 ("source", models.CharField(max_length=128)),
                 ("status", models.CharField(default="pending", max_length=16)),
                 ("outcome", models.CharField(max_length=32, null=True)),
+                ("attempts", models.PositiveSmallIntegerField(default=0)),
                 ("received_at", models.DateTimeField(default=django.utils.timezone.now)),
                 ("processed_at", models.DateTimeField(null=True)),
                 ("resolved_at", models.DateTimeField(null=True)),

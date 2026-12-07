@@ -9,6 +9,7 @@ from typing import Any
 
 from django.conf import settings
 from django.db import router, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from sentry import options
@@ -188,16 +189,24 @@ def _pending_groups(reference: str) -> list[list[ExposedTokenRevocation]]:
     return list(groups.values())
 
 
-def unnotified_references(prefix: str, since: datetime) -> list[str]:
+def unnotified_references(
+    prefix: str, *, pending_since: datetime, no_recipients_since: datetime
+) -> list[str]:
     """
-    References starting with `prefix` that have revocations since `since` whose
-    owners haven't been notified yet.
+    References starting with `prefix` that have pending revocations since
+    `pending_since`, or ones with no recipients since `no_recipients_since`.
     """
     return list(
         ExposedTokenRevocation.objects.filter(
+            Q(
+                notification_status=ExposedTokenNotificationStatus.PENDING,
+                date_added__gte=pending_since,
+            )
+            | Q(
+                notification_status=ExposedTokenNotificationStatus.NO_RECIPIENTS,
+                date_added__gte=no_recipients_since,
+            ),
             reference__startswith=prefix,
-            date_added__gte=since,
-            notification_status__in=_UNNOTIFIED,
         )
         .order_by("reference")
         .values_list("reference", flat=True)
