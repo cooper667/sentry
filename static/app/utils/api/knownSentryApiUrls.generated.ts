@@ -609,6 +609,7 @@ export type KnownSentryApiUrls =
   | '/relocations/$relocationUuid/recover/'
   | '/relocations/$relocationUuid/retry/'
   | '/relocations/$relocationUuid/unpause/'
+  | '/secret-scanning/$partner/'
   | '/secret-scanning/github/'
   | '/seer/models/'
   | '/sentry-app-installations/$uuid/'
