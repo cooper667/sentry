@@ -200,14 +200,14 @@ def _pending_groups(reference: str) -> list[list[ExposedTokenRevocation]]:
     return list(groups.values())
 
 
-def unnotified_references(prefix: str, since: datetime) -> list[str]:
+def unnotified_partner_references(since: datetime) -> list[str]:
     """
-    References starting with `prefix` that have revocations since `since` whose
-    owners haven't been notified yet.
+    Partner references that have revocations since `since` whose owners
+    haven't been notified yet.
     """
     return list(
         ExposedTokenRevocation.objects.filter(
-            reference__startswith=prefix,
+            reference__startswith=PARTNER_REFERENCE_PREFIX,
             date_added__gte=since,
             notification_status__in=_UNNOTIFIED,
         )

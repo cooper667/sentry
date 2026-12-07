@@ -9,10 +9,11 @@ from django.db.models import Count, F, Q, QuerySet
 from django.utils import timezone
 
 from sentry import options
+from sentry.db.postgres.base import remove_null
 from sentry.security.exposed_token_notices import (
     PARTNER_REFERENCE_PREFIX,
     send_exposed_token_notices,
-    unnotified_references,
+    unnotified_partner_references,
 )
 from sentry.security.exposed_tokens import ExposedToken, revoke_exposed_tokens
 from sentry.security.models.exposedtokenpartnerfinding import (
@@ -121,8 +122,7 @@ def _parse_finding(item: object) -> ParsedFinding:
 
 
 def _text(value: object) -> str:
-    # Postgres text can't hold NUL characters.
-    return value.replace("\x00", "") if isinstance(value, str) else ""
+    return remove_null(value) if isinstance(value, str) else ""
 
 
 def normalize_finding_id(value: object, hashes: frozenset[str] = frozenset()) -> str:
@@ -137,8 +137,8 @@ def normalize_finding_id(value: object, hashes: frozenset[str] = frozenset()) ->
 
 
 def _classify(token: str) -> tuple[str, frozenset[str]]:
-    if ExposedToken.is_sentry_token(token):
-        exposed = ExposedToken.from_plaintext(token)
+    exposed = ExposedToken.recognize(token)
+    if exposed is not None:
         return exposed.token_type, exposed.hashes
     # Recorded rather than rejected, so the partner doesn't retry it forever.
     return UNRECOGNIZED_TOKEN_TYPE, frozenset({hash_token(token)})
@@ -184,9 +184,10 @@ def process_findings(finding_ids: Sequence[int]) -> None:
     to the sweeper, so an organization gets one email per sweep rather than one
     per token.
     """
+    rows = ExposedTokenPartnerFinding.objects.in_bulk(finding_ids)
     for finding_id in finding_ids:
-        finding = _claim(finding_id)
-        if finding is None:
+        finding = rows.get(finding_id)
+        if finding is None or not _claim(finding):
             continue
         try:
             outcome = _process(finding)
@@ -207,15 +208,14 @@ def process_findings(finding_ids: Sequence[int]) -> None:
         )
 
 
-def _claim(finding_id: int) -> ExposedTokenPartnerFinding | None:
+def _claim(finding: ExposedTokenPartnerFinding) -> bool:
     # Claim first, so a finding delivered twice is revoked once: a second run
     # would find a deleted personal token gone and record it as not found.
-    claimed = ExposedTokenPartnerFinding.objects.filter(
-        id=finding_id, status=PartnerFindingStatus.PENDING
-    ).update(status=PartnerFindingStatus.PROCESSING, processed_at=timezone.now())
-    if not claimed:
-        return None
-    return ExposedTokenPartnerFinding.objects.get(id=finding_id)
+    return bool(
+        ExposedTokenPartnerFinding.objects.filter(
+            id=finding.id, status=PartnerFindingStatus.PENDING
+        ).update(status=PartnerFindingStatus.PROCESSING, processed_at=timezone.now())
+    )
 
 
 def _process(finding: ExposedTokenPartnerFinding) -> PartnerFindingOutcome:
@@ -291,7 +291,7 @@ def send_pending_notices(now: datetime) -> None:
     Send recent partner notices that are still pending, one per organization or
     user for each day's reference.
     """
-    for reference in unnotified_references(PARTNER_REFERENCE_PREFIX, now - NOTICE_RETRY):
+    for reference in unnotified_partner_references(now - NOTICE_RETRY):
         try:
             send_exposed_token_notices(reference, dry_run=False)
         except Exception:

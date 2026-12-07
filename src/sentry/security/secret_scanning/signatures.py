@@ -51,17 +51,14 @@ def _public_key(keys_url: str, key_id: str) -> ec.EllipticCurvePublicKey | None:
     cache_key = _keys_cache_key(keys_url)
     keys: dict[str, str] | None = cache.get(cache_key)
     if keys is None or key_id not in keys:
-        fetched = None
-        if cache.add(f"{cache_key}:refetch", True, REFETCH_THROTTLE_SECONDS):
-            fetched = _fetch_keys(keys_url)
-            if fetched is not None:
-                cache.set(cache_key, fetched, KEYS_CACHE_SECONDS)
-        if fetched is None:
-            # The key list couldn't be checked just now, because the fetch failed
-            # or another request fetched it recently. The key may be newly
+        if not cache.add(f"{cache_key}:refetch", True, REFETCH_THROTTLE_SECONDS):
+            # Another request fetched the key list recently. The key may be newly
             # rotated in, so the partner should retry rather than give up.
             raise KeysUnavailable
-        keys = fetched
+        keys = _fetch_keys(keys_url)
+        if keys is None:
+            raise KeysUnavailable
+        cache.set(cache_key, keys, KEYS_CACHE_SECONDS)
     pem = keys.get(key_id)
     if pem is None:
         return None

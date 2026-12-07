@@ -6,13 +6,12 @@ from sentry.security.secret_scanning import findings
 from sentry.silo.base import SiloMode
 from sentry.tasks.base import instrumented_task
 from sentry.taskworker.namespaces import auth_control_tasks
+from sentry.utils.iterators import chunked
 
 
 def queue_findings(finding_ids: Sequence[int]) -> None:
-    for start in range(0, len(finding_ids), findings.TASK_BATCH_SIZE):
-        process_partner_findings.delay(
-            finding_ids=list(finding_ids[start : start + findings.TASK_BATCH_SIZE])
-        )
+    for batch in chunked(finding_ids, findings.TASK_BATCH_SIZE):
+        process_partner_findings.delay(finding_ids=batch)
 
 
 @instrumented_task(

@@ -6,6 +6,7 @@ from django.core import mail
 from django.core.management import call_command
 
 from sentry.security.exposed_token_notices import send_preview_notice
+from sentry.security.exposed_tokens import Outcome
 from sentry.security.models.exposedtokenpartnerfinding import (
     ExposedTokenPartnerFinding,
     PartnerFindingOutcome,
@@ -52,6 +53,9 @@ class PartnerFindingsTest(TestCase):
         return self.create_exposed_token_partner_finding(
             finding_id=finding_id, hashes=[hash_token(plaintext)], received_at=NOW
         )
+
+    def test_every_revocation_outcome_is_a_finding_outcome(self) -> None:
+        assert {o.value for o in Outcome} <= set(PartnerFindingOutcome.values)
 
     def test_revocation_is_recorded_under_a_daily_partner_reference(self) -> None:
         finding = self.create_org_token_finding()
