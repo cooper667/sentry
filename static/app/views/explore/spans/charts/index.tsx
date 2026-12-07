@@ -24,7 +24,10 @@ import type {ReactEchartsRef} from 'sentry/types/echarts';
 import {defined} from 'sentry/utils/defined';
 import {determineSeriesSampleCountAndIsSampled} from 'sentry/utils/timeSeries/determineSeriesSampleCount';
 import {getTimeSeriesForQuery} from 'sentry/utils/timeSeries/getTimeSeriesForQuery';
-import {useChartInterval} from 'sentry/utils/useChartInterval';
+import {
+  useChartInterval,
+  useChartIntervalSelectProps,
+} from 'sentry/utils/useChartInterval';
 import {useDismissAlert} from 'sentry/utils/useDismissAlert';
 import {useOrganization} from 'sentry/utils/useOrganization';
 import {WidgetSyncContextProvider} from 'sentry/views/dashboards/contexts/widgetSyncContext';
@@ -311,6 +314,7 @@ function Chart({
   const {selection} = usePageFilters();
   const groupBys = useQueryParamsGroupBys();
   const [chartInterval, setChartInterval, intervalOptions] = useChartInterval();
+  const intervalSelectProps = useChartIntervalSelectProps(intervalOptions);
   const dataset = useSpansDataset();
 
   const {
@@ -493,7 +497,7 @@ function Chart({
             />
           )}
           menuTitle="Interval"
-          options={intervalOptions}
+          {...intervalSelectProps}
         />
       </Tooltip>
       <ChartContextMenu

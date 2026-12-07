@@ -1,5 +1,7 @@
-import {useCallback, useMemo} from 'react';
+import {useCallback, useMemo, useState} from 'react';
 import {useQueryState} from 'nuqs';
+
+import type {SelectOption, SingleSelectProps} from '@sentry/scraps/compactSelect';
 
 import {
   FIVE_MINUTES,
@@ -17,6 +19,7 @@ import {parseStatsPeriod} from 'sentry/components/pageFilters/parse';
 import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
 import {t, tn} from 'sentry/locale';
 import type {PageFilterDatetime} from 'sentry/types/core';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
 import {parsePeriodToHours} from './duration/parsePeriodToHours';
 
@@ -38,6 +41,7 @@ export function useChartInterval({
 ] {
   const {datetime} = usePageFilters().selection;
   const [decodedInterval, setUrlInterval] = useQueryState('interval');
+  const customIntervalsEnabled = useCustomChartIntervalsEnabled();
 
   const {baseIntervalOptions, defaultInterval, minimumIntervalInHours, timeRangeInHours} =
     useMemo(() => {
@@ -69,14 +73,14 @@ export function useChartInterval({
         defaultInterval: fallback,
         // The smallest interval allowed for the current time range. Anything more
         // granular than this would produce too many buckets.
-        minimumIntervalInHours: parsePeriodToHours(
-          MINIMUM_INTERVAL.getInterval(diffInMinutes)
-        ),
+        minimumIntervalInHours: customIntervalsEnabled
+          ? MINIMUM_CUSTOM_INTERVAL_IN_HOURS
+          : parsePeriodToHours(MINIMUM_INTERVAL.getInterval(diffInMinutes)),
         // The full duration of the selected time range. An interval larger than
         // this would produce a single (incomplete) bucket.
         timeRangeInHours: diffInMinutes / 60,
       };
-    }, [datetime, unspecifiedStrategy]);
+    }, [datetime, unspecifiedStrategy, customIntervalsEnabled]);
 
   const [interval, intervalOptions] = useMemo((): [
     string,
@@ -123,6 +127,84 @@ export function useChartInterval({
   );
 
   return [interval, setChartInterval, intervalOptions];
+}
+
+const CUSTOM_INTERVAL_QUERY_PARAM = 'customInterval';
+const MINIMUM_CUSTOM_INTERVAL_IN_HOURS = parsePeriodToHours('15s');
+const CUSTOM_INTERVAL_PATTERN = /^\d+[smhdw]$/;
+
+/**
+ * Arbitrary intervals are a dev-only escape hatch: they need both the
+ * `explore-dev-features` flag and the `customInterval` query param, so the flag alone
+ * never changes what users see.
+ */
+function useCustomChartIntervalsEnabled(): boolean {
+  const organization = useOrganization({allowNull: true});
+  const [customInterval] = useQueryState(CUSTOM_INTERVAL_QUERY_PARAM);
+
+  return (
+    !!customInterval && (organization?.features.includes('explore-dev-features') ?? false)
+  );
+}
+
+/**
+ * Adds a "custom interval" search box to an interval `CompactSelect`, like the custom
+ * period box on the date picker. Typing e.g. `45s` or `7m` offers that interval as an
+ * option. Does nothing unless `useCustomChartIntervalsEnabled` is true.
+ */
+export function useChartIntervalSelectProps(
+  intervalOptions: Array<SelectOption<string>>
+): {
+  options: Array<SelectOption<string>>;
+  onClose?: () => void;
+  search?: SingleSelectProps<string>['search'];
+} {
+  const {datetime} = usePageFilters().selection;
+  const customIntervalsEnabled = useCustomChartIntervalsEnabled();
+  const [search, setSearch] = useState('');
+
+  const options = useMemo(() => {
+    const trimmed = search.trim().toLowerCase();
+    if (!customIntervalsEnabled || !trimmed) {
+      return intervalOptions;
+    }
+
+    const matchingOptions = intervalOptions.filter(
+      option =>
+        option.value.includes(trimmed) ||
+        (typeof option.label === 'string' && option.label.toLowerCase().includes(trimmed))
+    );
+
+    if (!CUSTOM_INTERVAL_PATTERN.test(trimmed)) {
+      return matchingOptions;
+    }
+
+    const customIntervalInHours = parsePeriodToHours(trimmed);
+    const timeRangeInHours = getDiffInMinutes(datetime) / 60;
+    if (
+      customIntervalInHours < MINIMUM_CUSTOM_INTERVAL_IN_HOURS ||
+      customIntervalInHours > timeRangeInHours ||
+      intervalOptions.some(option => option.value === trimmed)
+    ) {
+      return matchingOptions;
+    }
+
+    return [{value: trimmed, label: getIntervalLabel(trimmed)}, ...matchingOptions];
+  }, [customIntervalsEnabled, search, intervalOptions, datetime]);
+
+  if (!customIntervalsEnabled) {
+    return {options: intervalOptions};
+  }
+
+  return {
+    options,
+    onClose: () => setSearch(''),
+    search: {
+      filter: false,
+      onChange: setSearch,
+      placeholder: t('Custom interval: 15s, 7m, 2h…'),
+    },
+  };
 }
 
 const ALL_INTERVAL_OPTIONS = [

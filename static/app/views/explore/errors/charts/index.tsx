@@ -9,7 +9,10 @@ import {Tooltip} from '@sentry/scraps/tooltip';
 
 import {t} from 'sentry/locale';
 import type {ReactEchartsRef} from 'sentry/types/echarts';
-import {useChartInterval} from 'sentry/utils/useChartInterval';
+import {
+  useChartInterval,
+  useChartIntervalSelectProps,
+} from 'sentry/utils/useChartInterval';
 import {WidgetSyncContextProvider} from 'sentry/views/dashboards/contexts/widgetSyncContext';
 import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
 import {ChartVisualization} from 'sentry/views/explore/components/chart/chartVisualization';
@@ -40,6 +43,7 @@ export function ErrorsCharts() {
 function Chart() {
   const [chartVisible, setChartVisible] = useState(true);
   const [chartInterval, setChartInterval, intervalOptions] = useChartInterval();
+  const intervalSelectProps = useChartIntervalSelectProps(intervalOptions);
 
   const chartRef = useRef<ReactEchartsRef>(null);
 
@@ -86,7 +90,7 @@ function Chart() {
             />
           )}
           menuTitle="Interval"
-          options={intervalOptions}
+          {...intervalSelectProps}
         />
       </Tooltip>
       <ChartContextMenu visible={chartVisible} setVisible={setChartVisible} />

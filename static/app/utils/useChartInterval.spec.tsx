@@ -1,3 +1,5 @@
+import {OrganizationFixture} from 'sentry-fixture/organization';
+
 import {act, render, waitFor} from 'sentry-test/reactTestingLibrary';
 
 import {PageFiltersStore} from 'sentry/components/pageFilters/store';
@@ -7,6 +9,7 @@ import {
   ChartIntervalUnspecifiedStrategy,
   getIntervalOptionsForPageFilter,
   useChartInterval,
+  useChartIntervalSelectProps,
 } from './useChartInterval';
 
 describe('useChartInterval', () => {
@@ -231,6 +234,116 @@ describe('useChartInterval', () => {
     );
 
     expect(chartInterval).toBe('1m');
+  });
+});
+
+describe('custom chart intervals', () => {
+  const devOrganization = OrganizationFixture({features: ['explore-dev-features']});
+
+  beforeEach(() => {
+    PageFiltersStore.reset();
+    PageFiltersStore.init();
+  });
+
+  it('allows intervals down to 15s with the dev flag and query param', () => {
+    let chartInterval!: ReturnType<typeof useChartInterval>[0];
+
+    function TestPage() {
+      [chartInterval] = useChartInterval();
+      return null;
+    }
+
+    render(<TestPage />, {
+      organization: devOrganization,
+      initialRouterConfig: {
+        location: {pathname: '/', query: {interval: '15s', customInterval: '1'}},
+      },
+    });
+
+    expect(chartInterval).toBe('15s');
+  });
+
+  it('rejects intervals below 15s with the dev flag and query param', () => {
+    let chartInterval!: ReturnType<typeof useChartInterval>[0];
+
+    function TestPage() {
+      [chartInterval] = useChartInterval();
+      return null;
+    }
+
+    render(<TestPage />, {
+      organization: devOrganization,
+      initialRouterConfig: {
+        location: {pathname: '/', query: {interval: '10s', customInterval: '1'}},
+      },
+    });
+
+    expect(chartInterval).toBe('1h');
+  });
+
+  it('ignores the query param without the dev flag', () => {
+    let chartInterval!: ReturnType<typeof useChartInterval>[0];
+    let selectProps!: ReturnType<typeof useChartIntervalSelectProps>;
+
+    function TestPage() {
+      const [interval, , intervalOptions] = useChartInterval();
+      chartInterval = interval;
+      selectProps = useChartIntervalSelectProps(intervalOptions);
+      return null;
+    }
+
+    render(<TestPage />, {
+      organization: OrganizationFixture({features: []}),
+      initialRouterConfig: {
+        location: {pathname: '/', query: {interval: '5m', customInterval: '1'}},
+      },
+    });
+
+    expect(chartInterval).toBe('1h');
+    expect(selectProps.search).toBeUndefined();
+  });
+
+  it('ignores the dev flag without the query param', () => {
+    let selectProps!: ReturnType<typeof useChartIntervalSelectProps>;
+
+    function TestPage() {
+      const [, , intervalOptions] = useChartInterval();
+      selectProps = useChartIntervalSelectProps(intervalOptions);
+      return null;
+    }
+
+    render(<TestPage />, {organization: devOrganization});
+
+    expect(selectProps.search).toBeUndefined();
+  });
+
+  it('offers a typed interval as an option', () => {
+    let selectProps!: ReturnType<typeof useChartIntervalSelectProps>;
+
+    function TestPage() {
+      const [, , intervalOptions] = useChartInterval();
+      selectProps = useChartIntervalSelectProps(intervalOptions);
+      return null;
+    }
+
+    render(<TestPage />, {
+      organization: devOrganization,
+      initialRouterConfig: {location: {pathname: '/', query: {customInterval: '1'}}},
+    });
+
+    const search = selectProps.search;
+    if (typeof search !== 'object') {
+      throw new Error('Expected a search config');
+    }
+
+    act(() => search.onChange?.('45s'));
+    expect(selectProps.options[0]).toEqual({value: '45s', label: '45 seconds'});
+
+    act(() => search.onChange?.('5s'));
+    expect(selectProps.options.map(o => o.value)).not.toContain('5s');
+
+    act(() => selectProps.onClose?.());
+    expect(selectProps.options.map(o => o.value)).toEqual(['1h', '3h', '6h', '1d']);
   });
 });
 

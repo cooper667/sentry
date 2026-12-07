@@ -14,7 +14,10 @@ import {trackAnalytics} from 'sentry/utils/analytics';
 import {defined} from 'sentry/utils/defined';
 import {parseFunction, prettifyParsedFunction} from 'sentry/utils/discover/fields';
 import {determineSeriesSampleCountAndIsSampled} from 'sentry/utils/timeSeries/determineSeriesSampleCount';
-import {useChartInterval} from 'sentry/utils/useChartInterval';
+import {
+  useChartInterval,
+  useChartIntervalSelectProps,
+} from 'sentry/utils/useChartInterval';
 import {useOrganization} from 'sentry/utils/useOrganization';
 import {useProjects} from 'sentry/utils/useProjects';
 import {Dataset} from 'sentry/views/alerts/rules/metric/types';
@@ -67,6 +70,7 @@ export function MultiQueryModeChart({
   const isTopN = mode === Mode.AGGREGATE;
 
   const [chartInterval, setChartInterval, intervalOptions] = useChartInterval();
+  const intervalSelectProps = useChartIntervalSelectProps(intervalOptions);
 
   const formattedYAxes = yAxes.map(yaxis => {
     const func = parseFunction(yaxis);
@@ -220,7 +224,7 @@ export function MultiQueryModeChart({
               />
             )}
             menuTitle="Interval"
-            options={intervalOptions}
+            {...intervalSelectProps}
           />
         </Tooltip>,
         items && (
