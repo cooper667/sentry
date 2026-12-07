@@ -176,7 +176,7 @@ function getAllGranularityOptions(diffInMinutes: number) {
   return ALL_GRANULARITIES.filter(granularity => {
     const granularityInMinutes = parsePeriodToHours(granularity) * 60;
     return (
-      granularityInMinutes <= diffInMinutes &&
+      granularityInMinutes < diffInMinutes &&
       diffInMinutes / granularityInMinutes <= MAX_ROLLUP_POINTS
     );
   }).map(granularity => ({value: granularity, label: getIntervalLabel(granularity)}));

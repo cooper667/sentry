@@ -244,7 +244,7 @@ describe('useChartInterval with allGranularities', () => {
     PageFiltersStore.init();
   });
 
-  it('lists every granularity that fits the time range and bucket limit', () => {
+  it('lists every granularity shorter than the time range and within the bucket limit', () => {
     let intervalOptions!: ReturnType<typeof useChartInterval>[2];
 
     function TestPage() {
@@ -286,7 +286,6 @@ describe('useChartInterval with allGranularities', () => {
       '10m',
       '15m',
       '30m',
-      '1h',
     ]);
   });
 
