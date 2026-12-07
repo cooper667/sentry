@@ -813,6 +813,8 @@ class GroupAutofixEndpointTest(APITestCase, SnubaTestCase):
 
         assert response.status_code == 409, response.data
         assert response.data["code"] == "run_in_flight"
+        assert response.data["run_id"] is None
+        assert response.data["sentry_run_id"] is None
         mock_trigger_explorer.assert_not_called()
 
     def _mint_agent_token(self) -> str:

@@ -635,7 +635,7 @@ class GroupAutofixEndpoint(ConditionalGetResponseMixin, FormattableResponseMixin
                             stack.enter_context(
                                 locks.get(
                                     f"autofix:new-run:{group.id}",
-                                    duration=30,
+                                    duration=90,
                                     name="autofix_new_run",
                                 ).blocking_acquire(initial_delay=0.1, timeout=10)
                             )
