@@ -498,6 +498,16 @@ class BuildInvestigationDetailsTest(TestCase):
     def test_every_status_has_a_color(self) -> None:
         assert {*RUN_STATUSES.values(), "Draft", "Archived"} <= STATUS_COLORS.keys()
 
+    def test_detector_origin(self) -> None:
+        self.notebook.update(
+            source_type=NotebookSourceType.DETECTOR,
+            source_key="detector:1:occurrence",
+            source_revision=1,
+        )
+
+        custom = {field["key"]: field for field in self.payload()["custom_fields"]}
+        assert custom["source"]["value"] == "Detector"
+
     @patch("sentry.integrations.slack.work_objects.investigations.charts.is_enabled")
     @patch(
         "sentry.integrations.slack.work_objects.investigations.build_metric_alert_chart",
