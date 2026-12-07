@@ -84,6 +84,7 @@ import type {MetricAlertType} from 'sentry/views/alerts/wizard/options';
 import {useGlobalAlerts, type AddAlert} from 'sentry/views/app/globalAlerts';
 import {DashboardWidgetSource} from 'sentry/views/dashboards/types';
 import {hasDatasetSelector} from 'sentry/views/dashboards/utils';
+import {ExploreBodySearch} from 'sentry/views/explore/components/styles';
 import {SavedQueryType} from 'sentry/views/explore/hooks/useGetSavedQueries';
 import {useStarQuery} from 'sentry/views/explore/hooks/useStarQuery';
 import {TraceItemDataset} from 'sentry/views/explore/types';
@@ -667,8 +668,8 @@ class ResultsContent extends Component<Props, State> {
             yAxis={yAxisArray}
             isHomepage={isHomepage}
           />
-          <Layout.Body>
-            <Top width="full">
+          <ExploreBodySearch>
+            <Layout.Main width="full">
               {showUnparameterizedBanner ? <MetricsFallbackBanner /> : null}
               {error ? (
                 <Alert.Container>
@@ -691,13 +692,7 @@ class ResultsContent extends Component<Props, State> {
 
               {!hasDatasetSelectorFeature && <SampleDataAlert query={query} />}
 
-              <Stack
-                background="primary"
-                padding="md"
-                radius="md"
-                gap="md"
-                marginBottom="xl"
-              >
+              <Stack gap="md">
                 <DiscoverPageFilters
                   eventView={eventView}
                   organization={organization}
@@ -714,6 +709,10 @@ class ResultsContent extends Component<Props, State> {
                   handleSearch={this.handleSearch}
                 />
               </Stack>
+            </Layout.Main>
+          </ExploreBodySearch>
+          <Layout.Body>
+            <Top width="full">
               {!transactionsUnsupported && (
                 <ResultsChartContainer
                   organization={organization}
