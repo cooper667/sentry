@@ -17,7 +17,6 @@ import {t} from 'sentry/locale';
 import {
   ChartIntervalUnspecifiedStrategy,
   useChartInterval,
-  useChartIntervalSelectProps,
 } from 'sentry/utils/useChartInterval';
 import {useDimensions} from 'sentry/utils/useDimensions';
 import {useOrganization} from 'sentry/utils/useOrganization';
@@ -137,7 +136,6 @@ export function MetricPanel({
   const [chartInterval, setChartInterval, intervalOptions] = useChartInterval({
     unspecifiedStrategy: ChartIntervalUnspecifiedStrategy.USE_SMALLEST,
   });
-  const intervalSelectProps = useChartIntervalSelectProps(intervalOptions);
 
   const [title, setTitle] = useState<string | undefined>(() => {
     if (isVisualizeEquation(visualize)) {
@@ -298,7 +296,7 @@ export function MetricPanel({
           />
         )}
         menuTitle="Interval"
-        {...intervalSelectProps}
+        options={intervalOptions}
       />
     </Fragment>
   );

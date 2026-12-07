@@ -24,10 +24,7 @@ import {EventView} from 'sentry/utils/discover/eventView';
 import {DiscoverDatasets} from 'sentry/utils/discover/types';
 import {determineSeriesSampleCountAndIsSampled} from 'sentry/utils/timeSeries/determineSeriesSampleCount';
 import {getTimeSeriesForQuery} from 'sentry/utils/timeSeries/getTimeSeriesForQuery';
-import {
-  useChartInterval,
-  useChartIntervalSelectProps,
-} from 'sentry/utils/useChartInterval';
+import {useChartInterval} from 'sentry/utils/useChartInterval';
 import {useIsShortViewport} from 'sentry/utils/useIsShortViewport';
 import {useLocation} from 'sentry/utils/useLocation';
 import {useOrganization} from 'sentry/utils/useOrganization';
@@ -187,7 +184,6 @@ function Graph({
   const groupBys = useQueryParamsGroupBys();
 
   const [chartInterval, setChartInterval, intervalOptions] = useChartInterval();
-  const intervalSelectProps = useChartIntervalSelectProps(intervalOptions);
 
   // Invalid `_if` filters skip the backend request; surface that as a chart error
   // instead of an empty/no-data state.
@@ -325,7 +321,7 @@ function Graph({
           />
         )}
         menuTitle="Interval"
-        {...intervalSelectProps}
+        options={intervalOptions}
       />
       <ContextMenu interval={chartInterval} visualize={visualize} />
       <Button
