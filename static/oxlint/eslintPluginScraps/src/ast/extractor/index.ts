@@ -11,6 +11,14 @@ export interface TokenReference {
   tokenPath: string;
 }
 
+/** A CSS value written as text: a declaration in a styled template, or a string in object styles. */
+export interface StaticValue {
+  node: ESTree.Node;
+  /** Source offset of the first character of `value`. */
+  start: number;
+  value: string;
+}
+
 const THEME_NAMES = new Set(['p', 't']);
 
 export function shouldAnalyze(context: Readonly<Context>) {
@@ -22,9 +30,16 @@ export function shouldAnalyze(context: Readonly<Context>) {
   );
 }
 
+export interface StyleChecks {
+  /** Called for each value written as text. */
+  staticValue?: (property: string, value: StaticValue) => void;
+  /** Called for each `theme.tokens.*` access in a value. */
+  token?: (property: string, token: TokenReference) => void;
+}
+
 export function createStyleVisitors(
   context: Context,
-  check: (property: string, token: TokenReference) => void
+  {token: checkToken, staticValue: checkStatic}: StyleChecks
 ): Visitor {
   const importTracker = createImportTracker(context);
   const themeCallbacks = new Set<ESTree.ArrowFunctionExpression>();
@@ -94,9 +109,9 @@ export function createStyleVisitors(
         }
         break;
       case 'MemberExpression': {
-        const token = findTokenReference(node);
+        const token = checkToken && findTokenReference(node);
         if (token) {
-          check(property, token);
+          checkToken(property, token);
         }
         break;
       }
@@ -119,8 +134,22 @@ export function createStyleVisitors(
           : property.key.type === 'Literal'
             ? String(property.key.value)
             : '';
-      if (name) {
-        checkValue(normalizePropertyName(name), property.value);
+      if (!name) {
+        continue;
+      }
+      const propertyName = normalizePropertyName(name);
+      checkValue(propertyName, property.value);
+      const {value} = property;
+      if (
+        checkStatic &&
+        ((value.type === 'Literal' && typeof value.value === 'string') ||
+          (value.type === 'TemplateLiteral' && value.expressions.length === 0))
+      ) {
+        checkStatic(propertyName, {
+          node: value,
+          start: value.range[0] + 1,
+          value: context.sourceCode.getText(value).slice(1, -1),
+        });
       }
     }
   }
@@ -130,14 +159,25 @@ export function createStyleVisitors(
       if (!getStyledCallInfo(node, importTracker)) {
         return;
       }
-      const declarations =
-        parseCssTemplate(node.quasi, context.sourceCode.getText(node.quasi)) ?? [];
+      const source = context.sourceCode.getText(node.quasi);
+      const declarations = parseCssTemplate(node.quasi, source) ?? [];
       for (const declaration of declarations) {
         if (isDisabledByCssDirective(declaration, context.id)) {
           continue;
         }
         for (const {expression} of declaration.interpolations) {
           checkValue(declaration.name, expression);
+        }
+        if (checkStatic && declaration.sourceRange) {
+          const colon = source.indexOf(':', declaration.sourceRange[0]);
+          const offset = source.indexOf(declaration.value, colon + 1);
+          if (colon !== -1 && offset !== -1) {
+            checkStatic(declaration.name, {
+              node: node.quasi,
+              start: node.quasi.range[0] + offset,
+              value: declaration.value,
+            });
+          }
         }
       }
     },
