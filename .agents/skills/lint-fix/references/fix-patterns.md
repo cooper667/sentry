@@ -256,19 +256,6 @@ Leave `screen:` keys that already have a suppression alone. When the behavior yo
 display={{zero: 'none', 'screen:md': 'flex'}}
 ```
 
-### @sentry/scraps/prefer-tokens
-
-**What the rule flags**: A hardcoded style value that equals a theme token on its property's scale, such as `padding: 8px` (`theme.space.md`) or `font-weight: 500` (`theme.font.weight.sans.medium`). The message names the matching tokens. In `styled` templates the rule also offers one suggestion per token.
-
-**Fix**: Replace the value with the token it names.
-
-- In a `styled` template, apply the suggestion: `padding: ${p => p.theme.space.md};`.
-- In a `css` template or an object style, use the `theme` already in scope (`p.theme`, a `theme => css` callback, or `useTheme()`).
-- In an inline `style` on a Scraps primitive, use the primitive's prop instead when it has one: `<Stack padding="xl">`, `<Flex marginBottom="md">`.
-- When several tokens match, pick the one that fits the element: `font.weight.mono.*` only for monospace text.
-
-Size, radius, border, and typography tokens have the same value in every theme, so these fixes don't change rendering. Color tokens change in dark mode: replace a raw color only when the token is the color the element should have in both schemes. Leave colors that copy another product's UI, such as notification previews, suppressed.
-
 ### @sentry/prefer-fake-timers
 
 **What the rule flags**, in a test body that has not turned on fake timers:
@@ -420,3 +407,16 @@ Use the sync form (`act(() => jest.runOnlyPendingTimers())`) when the teardown i
 ```
 
 Use the suggested components. If you need custom behavior, wrap your content in an allowed layout component.
+
+### prefer-tokens
+
+**What the rule flags**: A hardcoded style value that equals a theme token on its property's scale, such as `padding: 8px` (`theme.space.md`) or `font-weight: 500` (`theme.font.weight.sans.medium`). The message names the matching tokens. In `styled` templates the rule also offers one suggestion per token.
+
+**Fix**: Replace the value with the token it names.
+
+- In a `styled` template, apply the suggestion: `padding: ${p => p.theme.space.md};`.
+- In a `css` template or an object style, use the `theme` already in scope (`p.theme`, a `theme => css` callback, or `useTheme()`).
+- In an inline `style` on a Scraps primitive, use the primitive's prop instead when it has one: `<Stack padding="xl">`, `<Flex marginBottom="md">`.
+- When several tokens match, pick the one that fits the element: `font.weight.mono.*` only for monospace text.
+
+Size, radius, border, and typography tokens have the same value in every theme, so these fixes don't change rendering. Color tokens change in dark mode: replace a raw color only when the token is the color the element should have in both schemes. Leave colors that copy another product's UI, such as notification previews, suppressed.

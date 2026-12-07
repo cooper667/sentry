@@ -36,7 +36,6 @@ export const incubator = defineConfig({
     '@sentry/scraps/no-manual-table': 'error',
     '@sentry/scraps/prefer-primitives': 'error',
     '@sentry/scraps/prefer-container-responsive-props': 'error',
-    '@sentry/scraps/prefer-tokens': 'error',
   },
   overrides: [
     {
@@ -256,6 +255,7 @@ const config = defineConfig({
   rules: {
     ...base.rules,
     '@sentry/no-relative-api-url': 'error',
+    '@sentry/scraps/prefer-tokens': 'error',
     'no-restricted-imports': [
       'error',
       {patterns: restrictedImportPatterns, paths: restrictedImportPaths},
