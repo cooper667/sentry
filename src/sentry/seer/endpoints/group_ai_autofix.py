@@ -127,6 +127,7 @@ USER_CONTEXT_MAX_LENGTH = 10000
 # the run named in the body is alive, so polling it is the whole remedy.
 RunInFlightCode = Literal["run_in_flight"]
 RUN_IN_FLIGHT_CODE: Final[RunInFlightCode] = "run_in_flight"
+NEW_RUN_IN_FLIGHT_DETAIL = "An autofix run is already running for this issue"
 
 # The API schema documents these codes as an enum, so a new code has to be added here.
 AutofixSetupCode = Literal["scm_integration_required", "repos_not_linked"]
@@ -284,21 +285,10 @@ def _record_user_context_length(request_data: Any) -> None:
     )
 
 
-def _latest_run_in_flight(group: Group) -> SeerRunState | None:
-    try:
-        state = get_autofix_agent_state(group.organization, group.id)
-    except Exception:
-        logger.exception("autofix.new_run.in_flight_check_failed", extra={"group_id": group.id})
-        return None
-    if state is not None and state.status == "processing":
-        return state
-    return None
-
-
-def _new_run_in_flight_response(run_id: int | None, sentry_run_id: str | None) -> Response:
+def _run_in_flight_response(detail: str, run_id: int | None, sentry_run_id: str | None) -> Response:
     return Response(
         {
-            "detail": "An autofix run is already running for this issue",
+            "detail": detail,
             "code": RUN_IN_FLIGHT_CODE,
             "run_id": run_id,
             "sentry_run_id": sentry_run_id,
@@ -640,13 +630,21 @@ class GroupAutofixEndpoint(ConditionalGetResponseMixin, FormattableResponseMixin
                                 ).blocking_acquire(initial_delay=0.1, timeout=10)
                             )
                         except UnableToAcquireLock:
-                            return _new_run_in_flight_response(None, None)
+                            return _run_in_flight_response(NEW_RUN_IN_FLIGHT_DETAIL, None, None)
 
-                        in_flight = _latest_run_in_flight(group)
-                        if in_flight is not None:
-                            in_flight_run = get_seer_run(in_flight.run_id, group.organization)
-                            return _new_run_in_flight_response(
-                                in_flight.run_id,
+                        latest_state: SeerRunState | None = None
+                        try:
+                            latest_state = get_autofix_agent_state(group.organization, group.id)
+                        except Exception:
+                            logger.exception(
+                                "autofix.new_run.in_flight_check_failed",
+                                extra={"group_id": group.id},
+                            )
+                        if latest_state is not None and latest_state.status == "processing":
+                            in_flight_run = get_seer_run(latest_state.run_id, group.organization)
+                            return _run_in_flight_response(
+                                NEW_RUN_IN_FLIGHT_DETAIL,
+                                latest_state.run_id,
                                 str(in_flight_run.uuid) if in_flight_run else None,
                             )
 
@@ -682,14 +680,10 @@ class GroupAutofixEndpoint(ConditionalGetResponseMixin, FormattableResponseMixin
                         # The code, not the detail text, is what callers branch on: this
                         # 409 is recoverable, the re-run 409 below is not.
                         if run_state.status == "processing":
-                            return Response(
-                                {
-                                    "detail": "A step is already running for this autofix run",
-                                    "code": RUN_IN_FLIGHT_CODE,
-                                    "run_id": resolved_run_id,
-                                    "sentry_run_id": resolved_sentry_run_id,
-                                },
-                                status=status.HTTP_409_CONFLICT,
+                            return _run_in_flight_response(
+                                "A step is already running for this autofix run",
+                                resolved_run_id,
+                                resolved_sentry_run_id,
                             )
 
                         if is_single_run(run_state):
