@@ -168,7 +168,8 @@ def _mark_pending(rows: Sequence[ExposedTokenRevocation]) -> None:
 def send_preview_notice(reference: str, to: str) -> bool:
     """
     Send the first pending notice under `reference` to `to` only, without
-    marking anything as notified. Returns False when nothing is pending.
+    marking anything as notified. Returns False when nothing is pending or the
+    preview couldn't be queued.
     """
     domain = _preview_domain()
     _, address = parseaddr(to)
@@ -177,8 +178,7 @@ def send_preview_notice(reference: str, to: str) -> bool:
     groups = _pending_groups(reference)
     if not groups:
         return False
-    _queue(_message(_build_notice(groups[0])), [address])
-    return True
+    return _queue(_message(_build_notice(groups[0])), [address]) > 0
 
 
 def _preview_domain() -> str:

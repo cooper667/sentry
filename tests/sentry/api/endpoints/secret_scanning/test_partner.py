@@ -335,6 +335,15 @@ class SecretScanningPartnerEndpointTest(TestCase):
         assert (finding.finding_id, finding.url, finding.source) == ("ab", "https://x/", "")
 
     @responses.activate
+    def test_numeric_ids_are_kept_as_text(self) -> None:
+        publish_keys(CONFIG.keys_url, self.key.entry())
+
+        with patch(QUEUE):
+            assert self.post(orjson.dumps([{"id": 7, "token": "sntrys_abc"}])).status_code == 202
+
+        assert ExposedTokenPartnerFinding.objects.get().finding_id == "7"
+
+    @responses.activate
     def test_queues_findings_in_batches(self) -> None:
         publish_keys(CONFIG.keys_url, self.key.entry())
         body = orjson.dumps([{"id": str(i), "token": "sntrys_abc"} for i in range(25)])

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import orjson
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 from django.utils import timezone
 
 from sentry import options
@@ -116,7 +116,7 @@ def _parse_finding(item: object) -> ParsedFinding:
     token_type, hashes = _classify(token)
     # Anything else that's off is fixed up rather than dropping a live token.
     return ParsedFinding(
-        finding_id=_finding_id(_text(item.get("id")), hashes),
+        finding_id=normalize_finding_id(item.get("id"), hashes),
         token_type=token_type,
         hashes=hashes,
         url=_text(item.get("url"))[:URL_MAX_LENGTH],
@@ -129,14 +129,15 @@ def _text(value: object) -> str:
     return value.replace("\x00", "") if isinstance(value, str) else ""
 
 
-def _finding_id(finding_id: str, hashes: frozenset[str]) -> str:
+def normalize_finding_id(value: object, hashes: frozenset[str] = frozenset()) -> str:
     """
-    The partner's id, or a stable stand-in when it's missing or too long, so
-    retries still dedupe.
+    The partner's id as stored: numbers as text, a digest when it's too long,
+    or a stand-in from the token hash when it's missing, so retries dedupe.
     """
+    finding_id = _text(str(value) if isinstance(value, int) else value)
     if len(finding_id) > FINDING_ID_MAX_LENGTH:
         return "sha256:" + hashlib.sha256(finding_id.encode()).hexdigest()
-    return finding_id or "token:" + min(hashes)
+    return finding_id or ("token:" + min(hashes) if hashes else "")
 
 
 def _classify(token: str) -> tuple[str, frozenset[str]]:
@@ -185,8 +186,8 @@ def process_findings(finding_ids: Sequence[int]) -> None:
     """
     Revoke the token of each pending finding and record the outcome. A finding
     that fails goes back to pending for the sweeper to retry. Notices are left
-    to the sweeper, so an organization with many exposed tokens gets one email
-    rather than one per token.
+    to the sweeper, so an organization gets one email per sweep rather than one
+    per token.
     """
     for finding_id in finding_ids:
         finding = _claim(finding_id)
@@ -264,9 +265,16 @@ def stale_finding_ids(now: datetime) -> list[int]:
     Put findings whose processing died back to pending, and return the ids of
     findings that have been pending too long, oldest first.
     """
-    ExposedTokenPartnerFinding.objects.filter(
+    # A run that died counts as a failed attempt.
+    stuck = ExposedTokenPartnerFinding.objects.filter(
         status=PartnerFindingStatus.PROCESSING, processed_at__lt=now - STALE_PROCESSING
-    ).update(status=PartnerFindingStatus.PENDING)
+    )
+    stuck.filter(attempts__gte=MAX_ATTEMPTS - 1).update(
+        status=PartnerFindingStatus.PROCESSED,
+        outcome=PartnerFindingOutcome.FAILED,
+        attempts=MAX_ATTEMPTS,
+    )
+    stuck.update(status=PartnerFindingStatus.PENDING, attempts=F("attempts") + 1)
     return list(
         ExposedTokenPartnerFinding.objects.filter(
             status=PartnerFindingStatus.PENDING, received_at__lt=now - STALE_PENDING
@@ -282,7 +290,11 @@ def send_pending_notices(now: datetime) -> None:
     user for each day's reference.
     """
     for reference in unnotified_references(PARTNER_REFERENCE_PREFIX, now - NOTICE_RETRY):
-        send_exposed_token_notices(reference, dry_run=False)
+        try:
+            send_exposed_token_notices(reference, dry_run=False)
+        except Exception:
+            # Keep going, so one bad reference doesn't hold up the others.
+            logger.exception("secret_scanning.partner.notice-failure")
 
 
 def recheck_not_found_findings(now: datetime) -> list[int]:
@@ -314,7 +326,7 @@ def resolve_findings(partner: str, finding_ids: Iterable[str], now: datetime) ->
     """
     return ExposedTokenPartnerFinding.objects.filter(
         partner=partner,
-        finding_id__in=list(finding_ids),
+        finding_id__in=[normalize_finding_id(finding_id) for finding_id in finding_ids],
         status=PartnerFindingStatus.PROCESSED,
         resolved_at__isnull=True,
     ).update(resolved_at=now)

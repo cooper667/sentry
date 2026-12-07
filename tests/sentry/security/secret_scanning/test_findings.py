@@ -94,6 +94,23 @@ class PartnerFindingsTest(TestCase):
         assert finding.attempts == findings.MAX_ATTEMPTS
         assert finding.resolved_at is None
 
+    def test_run_that_died_counts_as_an_attempt(self) -> None:
+        stuck = dict(status=PartnerFindingStatus.PROCESSING, processed_at=NOW - timedelta(hours=2))
+        retried = self.create_exposed_token_partner_finding(attempts=0, **stuck)
+        given_up = self.create_exposed_token_partner_finding(
+            attempts=findings.MAX_ATTEMPTS - 1, **stuck
+        )
+
+        findings.stale_finding_ids(NOW)
+
+        retried.refresh_from_db()
+        given_up.refresh_from_db()
+        assert (retried.status, retried.attempts) == (PartnerFindingStatus.PENDING, 1)
+        assert (given_up.status, given_up.outcome) == (
+            PartnerFindingStatus.PROCESSED,
+            PartnerFindingOutcome.FAILED,
+        )
+
     def test_processed_finding_is_not_processed_again(self) -> None:
         finding = self.create_exposed_token_partner_finding(status=PartnerFindingStatus.PROCESSED)
 
@@ -257,8 +274,12 @@ class PartnerFindingsTest(TestCase):
         self.create_exposed_token_partner_finding(
             finding_id="c", status=processed, outcome=unsupported
         )
+        # Saved from a numeric partner id.
+        self.create_exposed_token_partner_finding(
+            finding_id="7", status=processed, outcome=unsupported
+        )
         ids_file = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
-        ids_file.write("a\nb\n\n")
+        ids_file.write("a\nb\n\n7\n")
         ids_file.close()
 
         call_command(
@@ -266,7 +287,7 @@ class PartnerFindingsTest(TestCase):
         )
 
         resolved = dict(ExposedTokenPartnerFinding.objects.values_list("finding_id", "resolved_at"))
-        assert resolved == {"a": NOW, "b": None, "c": None}
+        assert resolved == {"a": NOW, "b": None, "c": None, "7": NOW}
 
     def test_cleanup_deletes_old_findings(self) -> None:
         self.create_exposed_token_partner_finding(

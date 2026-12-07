@@ -143,15 +143,11 @@ class VerifyPartnerSignatureTest(TestCase):
     def test_skips_keys_the_backend_does_not_support(self) -> None:
         other = PartnerKey()
         publish_keys(KEYS_URL, other.entry(), self.key.entry())
-        load = serialization.load_pem_public_key
+        supported = serialization.load_pem_public_key(self.key.pem.encode())
 
-        def load_or_reject(data: bytes, *args: object) -> object:
-            if data == other.pem.encode():
-                raise UnsupportedAlgorithm("unsupported")
-            return load(data)
-
+        # The first listed key isn't supported by the backend; the second is.
         with patch(
             "sentry.security.secret_scanning.signatures.serialization.load_pem_public_key",
-            side_effect=load_or_reject,
+            side_effect=[UnsupportedAlgorithm("unsupported"), supported, supported],
         ):
             self.verify(self.key.sign(PAYLOAD), self.key.key_id)
