@@ -807,7 +807,7 @@ class SlackRequestParserWorkObjectRoutingTest(TestCase):
                 }
             )
 
-    def _queued_cells(self) -> list[str]:
+    def _queued_cells(self) -> list[str | None]:
         payloads = WebhookPayload.objects.all()
         for payload in payloads:
             assert payload.mailbox_name == f"slack:{payload.cell_name}:{self.integration.id}"
