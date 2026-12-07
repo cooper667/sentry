@@ -1,4 +1,5 @@
 import {Fragment, useState} from 'react';
+import {useTheme} from '@emotion/react';
 
 import {Button} from '@sentry/scraps/button';
 import {CodeBlock} from '@sentry/scraps/codeBlock';
@@ -774,11 +775,12 @@ export default Storybook.story('SearchQueryBuilder', story => {
 
   story('SearchQueryBuilderProvider', () => {
     function OpenDropdownButton() {
+      const theme = useTheme();
       const {dispatch} = useSearchQueryBuilderState();
 
       return (
         <Button
-          style={{marginTop: '16px'}}
+          style={{marginTop: theme.space.xl}}
           onClick={() =>
             dispatch({
               type: 'UPDATE_QUERY',

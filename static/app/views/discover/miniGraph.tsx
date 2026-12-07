@@ -258,5 +258,5 @@ const StyledGraphContainer = styled((props: any) => (
 
 const StyledErrorMessage = styled('div')`
   color: ${p => p.theme.tokens.content.secondary};
-  margin-left: 4px;
+  margin-left: ${p => p.theme.space.xs};
 `;

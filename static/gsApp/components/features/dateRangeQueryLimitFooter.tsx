@@ -63,5 +63,5 @@ function DateRangeQueryLimitFooter({description, source, subscription}: Props) {
 export default withSubscription(DateRangeQueryLimitFooter, {noLoader: true});
 
 const DescriptionContainer = styled('div')`
-  font-size: 12px;
+  font-size: ${p => p.theme.font.size.sm};
 `;
