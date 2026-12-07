@@ -10,6 +10,7 @@ from django.core.cache import cache
 from requests.exceptions import RequestException
 
 from sentry.http import safe_urlopen
+from sentry.utils.hashlib import sha256_text
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ def _public_key(keys_url: str, key_id: str) -> ec.EllipticCurvePublicKey | None:
 
 
 def _keys_cache_key(keys_url: str) -> str:
-    return "secret-scanning:partner-keys:" + hashlib.sha256(keys_url.encode()).hexdigest()
+    return "secret-scanning:partner-keys:" + sha256_text(keys_url).hexdigest()
 
 
 def _fetch_keys(keys_url: str) -> dict[str, str] | None:
@@ -87,10 +88,12 @@ def _fetch_keys(keys_url: str) -> dict[str, str] | None:
 
     keys: dict[str, str] = {}
     for entry in entries if isinstance(entries, list) else []:
-        key_id = entry.get("key_identifier") if isinstance(entry, dict) else None
-        pem = entry.get("key") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        key_id, pem = entry.get("key_identifier"), entry.get("key")
         if not isinstance(key_id, str) or not isinstance(pem, str):
             continue
+        key_id = key_id.lower()
         try:
             key = serialization.load_pem_public_key(pem.encode())
         except (ValueError, UnsupportedAlgorithm):
@@ -102,11 +105,11 @@ def _fetch_keys(keys_url: str) -> dict[str, str] | None:
         spki = key.public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
         )
-        if hashlib.sha256(spki).hexdigest() != key_id.lower():
+        if hashlib.sha256(spki).hexdigest() != key_id:
             logger.warning(
                 "secret_scanning.partner.key-id-mismatch",
                 extra={"url": keys_url, "key_id": key_id},
             )
             continue
-        keys[key_id.lower()] = pem
+        keys[key_id] = pem
     return keys

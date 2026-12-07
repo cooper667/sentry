@@ -78,7 +78,6 @@ def send_exposed_token_notices(reference: str, *, dry_run: bool = True) -> Notic
     Send one notice per affected organization, and one per user for personal
     tokens, covering every revocation under `reference` that hasn't been
     notified yet. Re-running only sends what's still pending.
-
     """
     sent = no_recipients = 0
     failures: list[int] = []
@@ -238,11 +237,13 @@ def _build_notice(rows: Sequence[ExposedTokenRevocation]) -> _Notice:
                 )
             ]
             # Project lookups route through the org's mapping, so skip them once it's gone.
-            project_slugs = {
-                project_id: _project_slug(organization.id, project_id)
-                for project_id in {row.project_last_used_id for row in rows}
-                if project_id is not None and not found_by_partner
-            }
+            # Partner notices leave out where the token was last used.
+            if not found_by_partner:
+                project_slugs = {
+                    project_id: _project_slug(organization.id, project_id)
+                    for project_id in {row.project_last_used_id for row in rows}
+                    if project_id is not None
+                }
     recipients = User.objects.filter(id__in=user_ids, is_active=True).values_list(
         "email", flat=True
     )

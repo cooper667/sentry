@@ -15,8 +15,11 @@ class PartnerConfig:
     header_prefix: str
     # Serves the partner's public keys as {"public_keys": [{"key_identifier", "key"}]}.
     keys_url: str
-    # Bool option that turns the endpoint on for this partner.
-    enabled_option: str
+
+    @property
+    def enabled_option(self) -> str:
+        """Bool option that turns the endpoint on for this partner."""
+        return f"secret-scanning.partners.{self.slug}.enabled"
 
 
 PARTNERS: dict[str, PartnerConfig] = {
@@ -26,7 +29,6 @@ PARTNERS: dict[str, PartnerConfig] = {
             slug="truffle",
             header_prefix="Truffle",
             keys_url="https://labs.trufflehog.com/partner-revocation/public_key",
-            enabled_option="secret-scanning.partners.truffle.enabled",
         ),
     )
 }

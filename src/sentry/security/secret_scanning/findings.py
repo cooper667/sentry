@@ -1,13 +1,11 @@
-import hashlib
 import logging
-import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import orjson
-from django.db.models import Count, F, Q
+from django.db.models import Count, F, Q, QuerySet
 from django.utils import timezone
 
 from sentry import options
@@ -27,15 +25,12 @@ from sentry.security.models.exposedtokenpartnerfinding import (
 )
 from sentry.security.models.exposedtokenrevocation import ExposedTokenRevocation
 from sentry.security.secret_scanning.partners import PARTNERS
-from sentry.types.token import AuthTokenType
 from sentry.utils import metrics
 from sentry.utils.security.orgauthtoken_token import hash_token
 
 logger = logging.getLogger(__name__)
 
 UNRECOGNIZED_TOKEN_TYPE = "unrecognized"
-
-_LEGACY_USER_TOKEN = re.compile(r"[0-9a-f]{64}")
 
 # Nothing more is owed for these. An unrecognized token isn't a Sentry token.
 _RESOLVED_OUTCOMES = (
@@ -111,7 +106,8 @@ def _parse_finding(item: object) -> ParsedFinding:
     if not isinstance(item, dict):
         raise InvalidPayload("Finding is not an object")
     token = item.get("token")
-    if not isinstance(token, str) or not token.strip():
+    token = token.strip() if isinstance(token, str) else ""
+    if not token:
         raise InvalidPayload("Finding has no token")
     token_type, hashes = _classify(token)
     # Anything else that's off is fixed up rather than dropping a live token.
@@ -136,13 +132,12 @@ def normalize_finding_id(value: object, hashes: frozenset[str] = frozenset()) ->
     """
     finding_id = _text(str(value) if isinstance(value, int) else value)
     if len(finding_id) > FINDING_ID_MAX_LENGTH:
-        return "sha256:" + hashlib.sha256(finding_id.encode()).hexdigest()
+        return "sha256:" + hash_token(finding_id)
     return finding_id or ("token:" + min(hashes) if hashes else "")
 
 
 def _classify(token: str) -> tuple[str, frozenset[str]]:
-    token = token.strip()
-    if token.startswith(tuple(AuthTokenType)) or _LEGACY_USER_TOKEN.fullmatch(token):
+    if ExposedToken.is_sentry_token(token):
         exposed = ExposedToken.from_plaintext(token)
         return exposed.token_type, exposed.hashes
     # Recorded rather than rejected, so the partner doesn't retry it forever.
@@ -199,14 +194,12 @@ def process_findings(finding_ids: Sequence[int]) -> None:
             logger.exception(
                 "secret_scanning.partner.finding-failure", extra={"finding": finding.id}
             )
-            attempts = finding.attempts + 1
-            if attempts < MAX_ATTEMPTS:
+            _record_failed_attempt(
                 ExposedTokenPartnerFinding.objects.filter(
                     id=finding.id, status=PartnerFindingStatus.PROCESSING
-                ).update(status=PartnerFindingStatus.PENDING, attempts=attempts)
-                continue
-            finding.attempts = attempts
-            outcome = PartnerFindingOutcome.FAILED
+                )
+            )
+            continue
         _finish(finding, outcome)
         metrics.incr(
             "secret_scanning.partner.findings",
@@ -256,8 +249,21 @@ def _finish(finding: ExposedTokenPartnerFinding, outcome: PartnerFindingOutcome)
         outcome=outcome,
         processed_at=now,
         resolved_at=now if outcome in _RESOLVED_OUTCOMES else None,
-        attempts=finding.attempts,
     )
+
+
+def _record_failed_attempt(rows: QuerySet[ExposedTokenPartnerFinding]) -> None:
+    """
+    Count a failed attempt for processing `rows`: put them back to pending, or
+    record them as failed once they reach the attempt limit.
+    """
+    rows.filter(attempts__gte=MAX_ATTEMPTS - 1).update(
+        status=PartnerFindingStatus.PROCESSED,
+        outcome=PartnerFindingOutcome.FAILED,
+        attempts=MAX_ATTEMPTS,
+        processed_at=timezone.now(),
+    )
+    rows.update(status=PartnerFindingStatus.PENDING, attempts=F("attempts") + 1)
 
 
 def stale_finding_ids(now: datetime) -> list[int]:
@@ -266,15 +272,11 @@ def stale_finding_ids(now: datetime) -> list[int]:
     findings that have been pending too long, oldest first.
     """
     # A run that died counts as a failed attempt.
-    stuck = ExposedTokenPartnerFinding.objects.filter(
-        status=PartnerFindingStatus.PROCESSING, processed_at__lt=now - STALE_PROCESSING
+    _record_failed_attempt(
+        ExposedTokenPartnerFinding.objects.filter(
+            status=PartnerFindingStatus.PROCESSING, processed_at__lt=now - STALE_PROCESSING
+        )
     )
-    stuck.filter(attempts__gte=MAX_ATTEMPTS - 1).update(
-        status=PartnerFindingStatus.PROCESSED,
-        outcome=PartnerFindingOutcome.FAILED,
-        attempts=MAX_ATTEMPTS,
-    )
-    stuck.update(status=PartnerFindingStatus.PENDING, attempts=F("attempts") + 1)
     return list(
         ExposedTokenPartnerFinding.objects.filter(
             status=PartnerFindingStatus.PENDING, received_at__lt=now - STALE_PENDING

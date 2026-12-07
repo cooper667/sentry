@@ -61,6 +61,12 @@ class ExposedToken:
     hashes: frozenset[str]
     plaintexts: frozenset[str] = frozenset()
 
+    @staticmethod
+    def is_sentry_token(token: str) -> bool:
+        """Whether `token` is shaped like a Sentry token, prefixed or legacy."""
+        token = token.strip()
+        return token.startswith(tuple(AuthTokenType)) or bool(_SHA256_HEX.fullmatch(token))
+
     @classmethod
     def from_plaintext(cls, token: str) -> Self:
         token = token.strip()
