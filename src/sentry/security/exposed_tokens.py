@@ -19,6 +19,7 @@ from sentry.sentry_apps.models.sentry_app_installation_token import SentryAppIns
 from sentry.service_accounts.audit import token_audit_log_data
 from sentry.service_accounts.models import ServiceAccountToken
 from sentry.types.token import AuthTokenType
+from sentry.utils import metrics
 from sentry.utils.audit import create_system_audit_entry
 from sentry.utils.security.orgauthtoken_token import hash_token
 
@@ -272,6 +273,7 @@ def _revocation_transaction(
             raise
         # The revocation and its outboxes are committed, so the replicas catch up
         # the next time the outboxes drain.
+        metrics.incr("exposed_tokens.outbox_flush_failure")
         logger.warning("exposed_tokens.outbox-flush-failure", exc_info=True)
 
 

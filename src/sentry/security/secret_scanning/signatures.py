@@ -1,0 +1,100 @@
+import base64
+import binascii
+import hashlib
+import logging
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from django.core.cache import cache
+from requests.exceptions import RequestException
+
+from sentry.http import safe_urlopen
+
+logger = logging.getLogger(__name__)
+
+KEYS_CACHE_SECONDS = 60 * 60
+# An unknown key id refetches the key list at most this often, so requests
+# signed with made-up key ids can't make us hammer the partner.
+REFETCH_THROTTLE_SECONDS = 60
+FETCH_TIMEOUT_SECONDS = 5
+
+
+class SignatureVerificationError(Exception):
+    pass
+
+
+def verify_partner_signature(payload: bytes, signature: str, key_id: str, keys_url: str) -> None:
+    """
+    Check that `signature`, a base64 DER ECDSA P-256 SHA-256 signature over
+    `payload`, was made with the key that `keys_url` lists under `key_id`.
+    Raises SignatureVerificationError.
+    """
+    if not payload or not signature or not key_id:
+        raise SignatureVerificationError("Missing payload, signature, or key id")
+    key = _public_key(keys_url, key_id.lower())
+    if key is None:
+        raise SignatureVerificationError("Unknown key id")
+    try:
+        key.verify(base64.b64decode(signature, validate=True), payload, ec.ECDSA(hashes.SHA256()))
+    except (binascii.Error, InvalidSignature, ValueError) as e:
+        raise SignatureVerificationError("Signature does not match payload") from e
+
+
+def _public_key(keys_url: str, key_id: str) -> ec.EllipticCurvePublicKey | None:
+    cache_key = _keys_cache_key(keys_url)
+    keys: dict[str, str] | None = cache.get(cache_key)
+    if (keys is None or key_id not in keys) and cache.add(
+        f"{cache_key}:refetch", True, REFETCH_THROTTLE_SECONDS
+    ):
+        keys = _fetch_keys(keys_url)
+        cache.set(cache_key, keys, KEYS_CACHE_SECONDS)
+    pem = (keys or {}).get(key_id)
+    if pem is None:
+        return None
+    key = serialization.load_pem_public_key(pem.encode())
+    return key if isinstance(key, ec.EllipticCurvePublicKey) else None
+
+
+def _keys_cache_key(keys_url: str) -> str:
+    return "secret-scanning:partner-keys:" + hashlib.sha256(keys_url.encode()).hexdigest()
+
+
+def _fetch_keys(keys_url: str) -> dict[str, str]:
+    """
+    Fetch the partner's keys, keeping only P-256 keys whose identifier is the
+    sha256 of their DER SubjectPublicKeyInfo.
+    """
+    try:
+        response = safe_urlopen(keys_url, timeout=FETCH_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        entries = response.json().get("public_keys")
+    except (RequestException, ValueError, AttributeError):
+        logger.warning("secret_scanning.partner.keys-fetch-failure", extra={"url": keys_url})
+        return {}
+
+    keys: dict[str, str] = {}
+    for entry in entries if isinstance(entries, list) else []:
+        key_id = entry.get("key_identifier") if isinstance(entry, dict) else None
+        pem = entry.get("key") if isinstance(entry, dict) else None
+        if not isinstance(key_id, str) or not isinstance(pem, str):
+            continue
+        try:
+            key = serialization.load_pem_public_key(pem.encode())
+        except ValueError:
+            continue
+        if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(
+            key.curve, ec.SECP256R1
+        ):
+            continue
+        spki = key.public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        if hashlib.sha256(spki).hexdigest() != key_id.lower():
+            logger.warning(
+                "secret_scanning.partner.key-id-mismatch",
+                extra={"url": keys_url, "key_id": key_id},
+            )
+            continue
+        keys[key_id.lower()] = pem
+    return keys

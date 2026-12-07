@@ -4160,6 +4160,28 @@ register(
     flags=FLAG_AUTOMATOR_MODIFIABLE,
 )
 
+# Secret-scanning partners. Each partner's endpoint stays off until its option is set.
+register(
+    "secret-scanning.partners.truffle.enabled",
+    type=Bool,
+    default=False,
+    flags=FLAG_AUTOMATOR_MODIFIABLE,
+)
+# Signed partner requests accepted per minute, across all partners.
+register(
+    "secret-scanning.partners.requests-per-minute",
+    type=Int,
+    default=600,
+    flags=FLAG_AUTOMATOR_MODIFIABLE,
+)
+# Unresolved findings older than this many days show up in the daily deadline report.
+register(
+    "secret-scanning.partners.deadline-report-days",
+    type=Int,
+    default=7,
+    flags=FLAG_AUTOMATOR_MODIFIABLE,
+)
+
 # Rate limiting for the occurrence consumer
 register(
     "issues.occurrence-consumer.rate-limit.quota",

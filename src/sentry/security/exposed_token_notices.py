@@ -68,16 +68,21 @@ class _Notice:
     context: dict[str, Any]
 
 
-def send_exposed_token_notices(reference: str, *, dry_run: bool = True) -> NoticeSummary:
+def send_exposed_token_notices(
+    reference: str, *, dry_run: bool = True, found_by_partner: bool = False
+) -> NoticeSummary:
     """
     Send one notice per affected organization, and one per user for personal
     tokens, covering every revocation under `reference` that hasn't been
     notified yet. Re-running only sends what's still pending.
+
+    `found_by_partner` notices say only that the token was found in a public
+    location, and leave out the token's name and last use.
     """
     sent = no_recipients = 0
     failures: list[int] = []
     for rows in _pending_groups(reference):
-        notice = _build_notice(rows)
+        notice = _build_notice(rows, found_by_partner=found_by_partner)
         if notice.recipients:
             status, notified_at = ExposedTokenNotificationStatus.SENT, timezone.now()
         else:
@@ -182,7 +187,9 @@ def _pending_groups(reference: str) -> list[list[ExposedTokenRevocation]]:
     return list(groups.values())
 
 
-def _build_notice(rows: Sequence[ExposedTokenRevocation]) -> _Notice:
+def _build_notice(
+    rows: Sequence[ExposedTokenRevocation], *, found_by_partner: bool = False
+) -> _Notice:
     first = rows[0]
     org_name = org_slug = None
     project_slugs: dict[int, str | None] = {}
@@ -204,7 +211,7 @@ def _build_notice(rows: Sequence[ExposedTokenRevocation]) -> _Notice:
             project_slugs = {
                 project_id: _project_slug(organization.id, project_id)
                 for project_id in {row.project_last_used_id for row in rows}
-                if project_id is not None
+                if project_id is not None and not found_by_partner
             }
     recipients = User.objects.filter(id__in=user_ids, is_active=True).values_list(
         "email", flat=True
@@ -218,13 +225,13 @@ def _build_notice(rows: Sequence[ExposedTokenRevocation]) -> _Notice:
     tokens = [
         {
             "type": TOKEN_TYPE_LABELS[row.token_type],
-            "name": row.token_name,
+            "name": None if found_by_partner else row.token_name,
             "last_characters": row.token_last_characters,
             "sha256": row.token_hash,
             "scopes": ", ".join(row.scopes),
             "created_at": row.token_date_added,
             "created_by": creators.get(row.created_by_id) if row.created_by_id else None,
-            "last_used_at": row.date_last_used,
+            "last_used_at": None if found_by_partner else row.date_last_used,
             "last_used_project": project_slugs.get(row.project_last_used_id),
             "revoked_at": row.date_added,
         }
@@ -234,6 +241,7 @@ def _build_notice(rows: Sequence[ExposedTokenRevocation]) -> _Notice:
         recipients=[email for email in recipients if email],
         context={
             "organization_name": org_name,
+            "found_in_public_location": found_by_partner,
             "audit_log_url": absolute_uri(f"/settings/{org_slug}/audit-log/") if org_slug else None,
             "tokens": tokens,
             "manage_links": [
