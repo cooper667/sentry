@@ -253,8 +253,6 @@ def _breach_notebook(
 def _detector_notebook(
     organization: Organization, detector_id: int, run: WorkflowRun, project_ids: list[int]
 ) -> tuple[Notebook, bool]:
-    # The detector sends its trigger's occurrence UUID as the request ID, so each trigger
-    # gets its own notebook.
     source_key = f"{NotebookSourceType.DETECTOR}:{detector_id}:{run.request_id}"
     return get_or_create_source_notebook(
         organization=organization,
@@ -352,8 +350,6 @@ def create_run(
                         and checkpoint["input"].get("type") == "anomaly"
                         and creator.type == ActorType.SERVICE_ACCOUNT
                     ):
-                        # An anomaly detector starts its run as its service account. A
-                        # person can start the same workflow by hand, and that run is manual.
                         target, new_source_notebook = _detector_notebook(
                             organization,
                             checkpoint["input"]["detector_id"],

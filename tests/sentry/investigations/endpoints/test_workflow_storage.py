@@ -432,7 +432,6 @@ class WorkflowStorageTest(APITestCase):
             "ref": {"detectorId": str(detector.id), "occurrenceId": request_id},
         }
         assert notebook.created_by_service_account_id == account.id
-        # Seer still names the notebook, as it does a manual one.
         assert notebook.title == default_notebook_title(NotebookSourceType.DETECTOR)
         assert not binding.preserve_title
 
