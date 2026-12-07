@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import orjson
-from django.db.models import Count, F, Q
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from sentry import options
@@ -59,12 +59,8 @@ UNRESOLVED_RETENTION = timedelta(days=365)
 # Not-found findings are rechecked daily for this long, since a legacy personal
 # token only becomes matchable once its hash is backfilled.
 NOT_FOUND_RECHECK = timedelta(days=30)
-# Pending partner notices are sent by the sweeper for this long. A notice that
-# fails to queue partway through goes back to pending, so a short window bounds
-# repeats to owners queued before the failure. Later, resend it by hand.
-NOTICE_SEND_WINDOW = timedelta(hours=1)
-# Notices with no recipients are retried for this long, in case an owner is added.
-NO_RECIPIENTS_RETRY = timedelta(days=7)
+# Partner notices that weren't sent, or had no recipients, are retried this long.
+NOTICE_RETRY = timedelta(days=7)
 CLEANUP_BATCH_SIZE = 1000
 CLEANUP_MAX_BATCHES = 50
 REPORT_FINDING_IDS = 100
@@ -119,26 +115,28 @@ def _parse_finding(item: object) -> ParsedFinding:
         raise InvalidPayload("Finding has no token")
     token_type, hashes = _classify(token)
     # Anything else that's off is fixed up rather than dropping a live token.
-    url, source = item.get("url"), item.get("source")
     return ParsedFinding(
-        finding_id=_finding_id(item.get("id"), hashes),
+        finding_id=_finding_id(_text(item.get("id")), hashes),
         token_type=token_type,
         hashes=hashes,
-        url=url[:URL_MAX_LENGTH] if isinstance(url, str) else "",
-        source=source[:SOURCE_MAX_LENGTH] if isinstance(source, str) else "",
+        url=_text(item.get("url"))[:URL_MAX_LENGTH],
+        source=_text(item.get("source"))[:SOURCE_MAX_LENGTH],
     )
 
 
-def _finding_id(finding_id: object, hashes: frozenset[str]) -> str:
+def _text(value: object) -> str:
+    # Postgres text can't hold NUL characters.
+    return value.replace("\x00", "") if isinstance(value, str) else ""
+
+
+def _finding_id(finding_id: str, hashes: frozenset[str]) -> str:
     """
     The partner's id, or a stable stand-in when it's missing or too long, so
     retries still dedupe.
     """
-    if isinstance(finding_id, str) and 0 < len(finding_id) <= FINDING_ID_MAX_LENGTH:
-        return finding_id
-    if isinstance(finding_id, str) and finding_id:
+    if len(finding_id) > FINDING_ID_MAX_LENGTH:
         return "sha256:" + hashlib.sha256(finding_id.encode()).hexdigest()
-    return "token:" + min(hashes)
+    return finding_id or "token:" + min(hashes)
 
 
 def _classify(token: str) -> tuple[str, frozenset[str]]:
@@ -200,11 +198,13 @@ def process_findings(finding_ids: Sequence[int]) -> None:
             logger.exception(
                 "secret_scanning.partner.finding-failure", extra={"finding": finding.id}
             )
-            if finding.attempts < MAX_ATTEMPTS:
+            attempts = finding.attempts + 1
+            if attempts < MAX_ATTEMPTS:
                 ExposedTokenPartnerFinding.objects.filter(
                     id=finding.id, status=PartnerFindingStatus.PROCESSING
-                ).update(status=PartnerFindingStatus.PENDING)
+                ).update(status=PartnerFindingStatus.PENDING, attempts=attempts)
                 continue
+            finding.attempts = attempts
             outcome = PartnerFindingOutcome.FAILED
         _finish(finding, outcome)
         metrics.incr(
@@ -218,11 +218,7 @@ def _claim(finding_id: int) -> ExposedTokenPartnerFinding | None:
     # would find a deleted personal token gone and record it as not found.
     claimed = ExposedTokenPartnerFinding.objects.filter(
         id=finding_id, status=PartnerFindingStatus.PENDING
-    ).update(
-        status=PartnerFindingStatus.PROCESSING,
-        processed_at=timezone.now(),
-        attempts=F("attempts") + 1,
-    )
+    ).update(status=PartnerFindingStatus.PROCESSING, processed_at=timezone.now())
     if not claimed:
         return None
     return ExposedTokenPartnerFinding.objects.get(id=finding_id)
@@ -259,6 +255,7 @@ def _finish(finding: ExposedTokenPartnerFinding, outcome: PartnerFindingOutcome)
         outcome=outcome,
         processed_at=now,
         resolved_at=now if outcome in _RESOLVED_OUTCOMES else None,
+        attempts=finding.attempts,
     )
 
 
@@ -284,12 +281,7 @@ def send_pending_notices(now: datetime) -> None:
     Send recent partner notices that are still pending, one per organization or
     user for each day's reference.
     """
-    references = unnotified_references(
-        PARTNER_REFERENCE_PREFIX,
-        pending_since=now - NOTICE_SEND_WINDOW,
-        no_recipients_since=now - NO_RECIPIENTS_RETRY,
-    )
-    for reference in references:
+    for reference in unnotified_references(PARTNER_REFERENCE_PREFIX, now - NOTICE_RETRY):
         send_exposed_token_notices(reference, dry_run=False)
 
 
@@ -305,7 +297,8 @@ def recheck_not_found_findings(now: datetime) -> list[int]:
             resolved_at__isnull=True,
             received_at__gte=now - NOT_FOUND_RECHECK,
         )
-        .order_by("id")
+        # Least recently checked first, so every finding gets its turn.
+        .order_by("processed_at")
         .values_list("id", flat=True)[:SWEEP_LIMIT]
     )
     ExposedTokenPartnerFinding.objects.filter(

@@ -322,6 +322,19 @@ class SecretScanningPartnerEndpointTest(TestCase):
         assert ExposedTokenPartnerFinding.objects.get(finding_id="bad-url").url == ""
 
     @responses.activate
+    def test_strips_nul_characters(self) -> None:
+        publish_keys(CONFIG.keys_url, self.key.entry())
+        body = orjson.dumps(
+            [{"id": "a\x00b", "token": "sntrys_abc", "url": "https://x/\x00", "source": "\x00"}]
+        )
+
+        with patch(QUEUE):
+            assert self.post(body).status_code == 202
+
+        finding = ExposedTokenPartnerFinding.objects.get()
+        assert (finding.finding_id, finding.url, finding.source) == ("ab", "https://x/", "")
+
+    @responses.activate
     def test_queues_findings_in_batches(self) -> None:
         publish_keys(CONFIG.keys_url, self.key.entry())
         body = orjson.dumps([{"id": str(i), "token": "sntrys_abc"} for i in range(25)])

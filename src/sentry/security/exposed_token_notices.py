@@ -9,7 +9,6 @@ from typing import Any
 
 from django.conf import settings
 from django.db import router, transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from sentry import options
@@ -119,22 +118,35 @@ def _send(notice: _Notice, rows: Sequence[ExposedTokenRevocation], failures: lis
     delivery itself can't be confirmed here.
     """
     try:
-        _queue(_message(notice), notice.recipients)
+        queued = _queue(_message(notice), notice.recipients)
     except Exception:
-        # Recover so the rest of the run continues: put the rows back so
-        # --resend-notices retries them, and count the failure. Owners queued
-        # before the failure get the notice again on retry, which beats missing it.
+        logger.exception("exposed_tokens.notice-queue-failure", extra={"row_id": rows[0].id})
+        queued = 0
+    if not queued:
+        # Nobody was sent the notice. Put the rows back so a later run retries
+        # them, and count the failure so the rest of the run continues.
         _mark_pending(rows)
         failures.append(rows[0].id)
-        logger.exception("exposed_tokens.notice-queue-failure", extra={"row_id": rows[0].id})
 
 
-def _queue(builder: MessageBuilder, to: Sequence[str]) -> None:
+def _queue(builder: MessageBuilder, to: Sequence[str]) -> int:
+    """
+    Queue one message per recipient and return how many were queued. Once any
+    recipient has the notice, the rows count as sent, so a retry never mails
+    the same owners twice; a recipient that failed is logged instead.
+    """
     # MessageBuilder.send_async logs and swallows errors queueing the mail task,
     # which would leave rows marked sent for a notice that never went out.
     task = send_email_control if SiloMode.get_current_mode() == SiloMode.CONTROL else send_email
+    queued = 0
     for message in builder.get_built_messages(to):
-        task.delay(message=message_to_dict(message))
+        try:
+            task.delay(message=message_to_dict(message))
+        except Exception:
+            logger.exception("exposed_tokens.notice-recipient-queue-failure")
+        else:
+            queued += 1
+    return queued
 
 
 def _mark_notified(
@@ -189,24 +201,16 @@ def _pending_groups(reference: str) -> list[list[ExposedTokenRevocation]]:
     return list(groups.values())
 
 
-def unnotified_references(
-    prefix: str, *, pending_since: datetime, no_recipients_since: datetime
-) -> list[str]:
+def unnotified_references(prefix: str, since: datetime) -> list[str]:
     """
-    References starting with `prefix` that have pending revocations since
-    `pending_since`, or ones with no recipients since `no_recipients_since`.
+    References starting with `prefix` that have revocations since `since` whose
+    owners haven't been notified yet.
     """
     return list(
         ExposedTokenRevocation.objects.filter(
-            Q(
-                notification_status=ExposedTokenNotificationStatus.PENDING,
-                date_added__gte=pending_since,
-            )
-            | Q(
-                notification_status=ExposedTokenNotificationStatus.NO_RECIPIENTS,
-                date_added__gte=no_recipients_since,
-            ),
             reference__startswith=prefix,
+            date_added__gte=since,
+            notification_status__in=_UNNOTIFIED,
         )
         .order_by("reference")
         .values_list("reference", flat=True)

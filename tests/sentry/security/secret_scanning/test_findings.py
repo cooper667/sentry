@@ -142,16 +142,16 @@ class PartnerFindingsTest(TestCase):
         assert [m.to for m in mail.outbox] == [["owner@example.com"]]
         assert "found in a public location" in str(mail.outbox[0].body)
 
-    def test_sweeper_leaves_old_pending_notices_for_a_manual_resend(self) -> None:
+    def test_failed_notices_are_retried_for_a_week(self) -> None:
         finding = self.create_org_token_finding()
         with outbox_runner():
             findings.process_findings([finding.id])
 
         with self.tasks():
-            findings.send_pending_notices(NOW + timedelta(hours=2))
+            findings.send_pending_notices(NOW + timedelta(days=8))
         assert not mail.outbox
         with self.tasks():
-            findings.send_pending_notices(NOW + timedelta(minutes=30))
+            findings.send_pending_notices(NOW + timedelta(days=6))
         assert [m.to for m in mail.outbox] == [["owner@example.com"]]
 
     def test_notices_with_no_recipients_are_retried_for_recent_days(self) -> None:
